@@ -468,3 +468,24 @@
 "settings.moveUp" = "Move up";
 "settings.moveDown" = "Move down";
 "battery.lowPowerMode.signedBuildRequired" = "Requires a build signed by the Eave team and approval to run in the background.";
+
+/* Ported icon features (#253 #309 #315) */
+"settings.network.centerSource.network" = "أيقونة الشبكة";
+"settings.network.centerSource.bluetoothDevice" = "جهاز بلوتوث";
+"settings.network.centerSource.batteryPercentage" = "نسبة البطارية";
+"settings.network.centerSource.chargingStatus" = "حالة الشحن";
+"settings.network.centerSource.chargingStatus.description" = "في هذا الوضع يعرض القوس العلوي نسبة الشحن لتجنّب رسم الأيقونة مرتين.";
+"settings.battery.topMarkerGroup" = "المؤشر العلوي";
+"settings.battery.topMarker.onBattery" = "على البطارية";
+"settings.battery.topMarker.charging" = "أثناء الشحن";
+"settings.battery.topMarker.connected" = "موصول بالطاقة";
+"settings.battery.topMarker.noBattery" = "Mac بدون بطارية";
+"settings.battery.topMarker.percentage" = "النسبة المئوية";
+"settings.battery.topMarker.bolt" = "صاعقة";
+"settings.battery.topMarker.plug" = "قابس الطاقة";
+"settings.battery.topMarker.hidden" = "لا شيء";
+"settings.battery.monochromeCharging" = "أبيض وأسود أثناء الشحن";
+"settings.battery.monochromeChargingDescription" = "يرسم الشحن والتغذية بالأبيض أو الأسود الخالص. مُفعّل افتراضيًا على جهاز Mac بدون بطارية.";
+"settings.battery.monochromeChargingAutomatic" = "تلقائي";
+"settings.battery.monochromeChargingOn" = "أبيض وأسود";
+"settings.battery.monochromeChargingOff" = "ألوان الحالة";

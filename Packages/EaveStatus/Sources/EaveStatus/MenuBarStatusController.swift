@@ -74,6 +74,7 @@ public final class MenuBarStatusController {
     let store: SystemStatusStore
     let localization: Localization
     let inputSourceController = InputSourceController()
+    let highPowerModeMonitor = HighPowerModeMonitor()
     private let lowPowerModeSynchronizer = LowPowerModeControlSynchronizer()
     private let battery = HostBatteryMonitor()
     let iconPresentation: IconPresentationViewModel
@@ -138,6 +139,7 @@ public final class MenuBarStatusController {
             snapshots: store.$snapshot.eraseToAnyPublisher(),
             preferences: settings.iconPresentationPublisher,
             inputSources: inputSourceController.$state.map(\.selectedDescriptor).removeDuplicates().eraseToAnyPublisher(),
+            highPowerModes: highPowerModeMonitor.$isHighPowerMode.removeDuplicates().eraseToAnyPublisher(),
             resolveInputs: { IconPresentationResourceResolver.inputs(snapshot: $0) }
         )
     }
@@ -145,6 +147,7 @@ public final class MenuBarStatusController {
     public func start() {
         guard statusBar == nil, !stopped else { return }
         iconPresentation.start()
+        highPowerModeMonitor.start()
         lowPowerModeSynchronizer.start(settings: settings, helper: .shared)
         settings.$connectionCenterSource.combineLatest(settings.$enabledPopupSections)
             .sink { [weak self] center, sections in
@@ -184,6 +187,7 @@ public final class MenuBarStatusController {
         statusBar = nil
         subscriptions.removeAll()
         lowPowerModeSynchronizer.stop()
+        highPowerModeMonitor.stop()
         inputSourceController.stop()
         PrivilegedHelperManager.shared.stop()
         motion.onChange = nil

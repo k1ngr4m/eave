@@ -468,3 +468,24 @@
 "settings.moveUp" = "Move up";
 "settings.moveDown" = "Move down";
 "battery.lowPowerMode.signedBuildRequired" = "Requires a build signed by the Eave team and approval to run in the background.";
+
+/* Ported icon features (#253 #309 #315) */
+"settings.network.centerSource.network" = "Значок сети";
+"settings.network.centerSource.bluetoothDevice" = "Устройство Bluetooth";
+"settings.network.centerSource.batteryPercentage" = "Процент заряда";
+"settings.network.centerSource.chargingStatus" = "Статус зарядки";
+"settings.network.centerSource.chargingStatus.description" = "В этом режиме верхняя дуга показывает уровень заряда, чтобы не рисовать значок дважды.";
+"settings.battery.topMarkerGroup" = "Верхний индикатор";
+"settings.battery.topMarker.onBattery" = "От батареи";
+"settings.battery.topMarker.charging" = "При зарядке";
+"settings.battery.topMarker.connected" = "От сети";
+"settings.battery.topMarker.noBattery" = "Mac без батареи";
+"settings.battery.topMarker.percentage" = "Процент";
+"settings.battery.topMarker.bolt" = "Молния";
+"settings.battery.topMarker.plug" = "Штекер питания";
+"settings.battery.topMarker.hidden" = "Ничего";
+"settings.battery.monochromeCharging" = "Чёрно-белое при зарядке";
+"settings.battery.monochromeChargingDescription" = "Рисует заряд и питание чистым чёрным или белым. На Mac без батареи включено по умолчанию.";
+"settings.battery.monochromeChargingAutomatic" = "Автоматически";
+"settings.battery.monochromeChargingOn" = "Чёрно-белое";
+"settings.battery.monochromeChargingOff" = "Цвета состояния";

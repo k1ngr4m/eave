@@ -2,9 +2,38 @@ import AppKit
 import CoreGraphics
 
 enum DockIconGlyphLayout {
+    /// The design canvas the renderer draws into.
     static let designLength: CGFloat = 1024
-    static let glyphSVGOrigin = CGPoint(x: 194.8, y: 171.84)
-    static let glyphSVGSize: CGFloat = 672
+
+    /// Apple's macOS icon grid: a full-bleed icon occupies 824 of the 1024
+    /// design units, leaving a 100-unit transparent margin on every side.
+    /// macOS applies that grid to the bundle icon itself; the Dock tile is a
+    /// free-standing bitmap, so the renderer has to draw the margin too.
+    ///
+    /// Issue #260: the tile used to fill 896 of the 1024 units (87.5%), which
+    /// made the Dock icon read larger than the system apps beside it. Every
+    /// value below is the original 896-unit artwork scaled into the grid
+    /// about the canvas centre, so the artwork's internal proportions — and
+    /// the bundle icon it also generates — stay unchanged.
+    static let artworkSide: CGFloat = 824
+    /// The 896-unit square the artwork was originally authored in.
+    private static let referenceArtworkSide: CGFloat = 896
+    static let artworkScale = artworkSide / referenceArtworkSide
+
+    /// The glyph frame, authored in the reference artwork's coordinates and
+    /// scaled into the icon grid.
+    private static let referenceGlyphOrigin = CGPoint(x: 194.8, y: 171.84)
+    private static let referenceGlyphSize: CGFloat = 672
+    static let glyphSVGOrigin = scaledPoint(referenceGlyphOrigin)
+    static let glyphSVGSize: CGFloat = referenceGlyphSize * artworkScale
+
+    private static func scaledPoint(_ point: CGPoint) -> CGPoint {
+        let centre = designLength / 2
+        return CGPoint(
+            x: centre + (point.x - centre) * artworkScale,
+            y: centre + (point.y - centre) * artworkScale
+        )
+    }
 
     static func frame(in bounds: CGRect) -> CGRect {
         guard bounds.width > 0, bounds.height > 0 else { return .zero }
@@ -28,11 +57,21 @@ enum DockIconRenderer {
     static let logicalSize: CGFloat = 256
     nonisolated static let pixelSize = 512
 
-    // Geometry mirrors Support/AppIcon.svg.
-    private static let bodyRect = CGRect(x: 64, y: 64, width: 896, height: 896)
-    private static let bodyCornerRadius: CGFloat = 210
-    private static let borderRect = CGRect(x: 65, y: 65, width: 894, height: 894)
-    private static let borderCornerRadius: CGFloat = 209
+    // Geometry mirrors Support/AppIcon.svg, scaled uniformly from the 896-unit
+    // artwork into Apple's 824-unit icon grid (see DockIconGlyphLayout). The
+    // hairline border sits one design unit inside the body, as it did in the
+    // reference artwork; its 2-unit stroke is deliberately left unscaled so it
+    // stays exactly one pixel in the 512 px Dock raster instead of blurring.
+    private static let bodyRect = CGRect(
+        x: (DockIconGlyphLayout.designLength - DockIconGlyphLayout.artworkSide) / 2,
+        y: (DockIconGlyphLayout.designLength - DockIconGlyphLayout.artworkSide) / 2,
+        width: DockIconGlyphLayout.artworkSide,
+        height: DockIconGlyphLayout.artworkSide
+    )
+    private static let bodyCornerRadius: CGFloat = 210 * DockIconGlyphLayout.artworkScale
+    private static let borderRect = bodyRect.insetBy(dx: 1, dy: 1)
+    private static let borderCornerRadius: CGFloat =
+        209 * DockIconGlyphLayout.artworkScale
 
     // Build colors in the bitmap's own space so AppIcon.svg's hex values survive
     // without a Generic RGB to Device RGB conversion.

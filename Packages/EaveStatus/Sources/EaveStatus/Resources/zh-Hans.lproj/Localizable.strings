@@ -470,3 +470,24 @@
 
 "settings.appleDeviceConnectionHelp" = "请先用 USB 连接 iPhone 或 iPad，并在设备上信任此 Mac。无线读取需要在访达中启用 Wi-Fi 同步；Apple Watch 电量通过配对的 iPhone 读取。关闭某个设备会停止显示和读取它。蓝牙设备列表与电量显示也需要开启。";
 "battery.lowPowerMode.signedBuildRequired" = "此功能需要使用 Eave 团队证书签名的构建及系统后台运行授权。";
+
+/* Ported icon features (#253 #309 #315) */
+"settings.network.centerSource.network" = "网络图标";
+"settings.network.centerSource.bluetoothDevice" = "蓝牙设备";
+"settings.network.centerSource.batteryPercentage" = "电量百分比";
+"settings.network.centerSource.chargingStatus" = "充电状态";
+"settings.network.centerSource.chargingStatus.description" = "选择此模式时，顶部圆弧改为显示电量百分比，避免图标重复绘制。";
+"settings.battery.topMarkerGroup" = "顶部指示";
+"settings.battery.topMarker.onBattery" = "使用电池时";
+"settings.battery.topMarker.charging" = "充电时";
+"settings.battery.topMarker.connected" = "已接电源";
+"settings.battery.topMarker.noBattery" = "无电池 Mac";
+"settings.battery.topMarker.percentage" = "电量百分比";
+"settings.battery.topMarker.bolt" = "闪电";
+"settings.battery.topMarker.plug" = "电源插头";
+"settings.battery.topMarker.hidden" = "不显示";
+"settings.battery.monochromeCharging" = "充电时使用黑白";
+"settings.battery.monochromeChargingDescription" = "充电 / 连接电源时以纯黑白绘制。没有电池的 Mac 默认开启。";
+"settings.battery.monochromeChargingAutomatic" = "自动";
+"settings.battery.monochromeChargingOn" = "黑白";
+"settings.battery.monochromeChargingOff" = "状态颜色";

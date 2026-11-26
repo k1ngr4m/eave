@@ -58,10 +58,20 @@ public struct MenuBarStatusSettingsView: View {
             }
             Section(localization.string(.settingsBatteryTitle)) {
                 lowPowerModeSettings
-                Toggle(localization.string(.settingsBatteryShowPercentage), systemImage: "battery.100", isOn: $settings.showsBatteryPercentage)
-                Toggle(localization.string(.settingsBatteryShowChargingIndicator), systemImage: "battery.100", isOn: $settings.showsChargingIndicator)
+                markerPicker(title: localization.string(.settingsBatteryTopMarkerOnBattery),
+                             selection: $settings.batteryOnBatteryMarker,
+                             options: BatteryTopMarker.onBatteryOptions)
+                markerPicker(title: localization.string(.settingsBatteryTopMarkerCharging),
+                             selection: $settings.batteryChargingMarker,
+                             options: BatteryTopMarker.onPowerOptions)
+                markerPicker(title: localization.string(.settingsBatteryTopMarkerConnected),
+                             selection: $settings.batteryConnectedMarker,
+                             options: BatteryTopMarker.onPowerOptions)
+                markerPicker(title: localization.string(.settingsBatteryTopMarkerNoBattery),
+                             selection: $settings.batteryNoBatteryMarker,
+                             options: BatteryTopMarker.noBatteryOptions)
+                monochromeChargingPicker
                 Toggle(localization.string(.settingsBatteryChargingEffect), systemImage: "battery.100", isOn: $settings.showsChargingEffect)
-                Toggle(localization.string(.settingsBatteryPercentageWhenConnected), systemImage: "battery.100", isOn: $settings.showsPercentageWhenConnected)
                 Toggle(localization.string(.settingsBatteryStatusColors), systemImage: "battery.100", isOn: $settings.usesBatteryStatusColors)
                 HStack(spacing: 12) {
                     Label(localization.string(.settingsBatteryCriticalThreshold), systemImage: "battery.25").accessibilityHidden(true)
@@ -113,15 +123,22 @@ public struct MenuBarStatusSettingsView: View {
                     Label(localization.string(.settingsNetworkCenterSource), systemImage: "wifi").accessibilityHidden(true)
                     Spacer(minLength: 12)
                     Picker(selection: $settings.connectionCenterSource) {
-                        Text(localization.string(.settingsNetworkCenterSourceAutomatic)).tag(ConnectionCenterSource.automatic)
+                        Text(localization.string(.settingsNetworkCenterSourceNetwork)).tag(ConnectionCenterSource.network)
+                        Text(localization.string(.settingsNetworkCenterSourceBluetoothDevice)).tag(ConnectionCenterSource.bluetoothDevice)
                         Text(localization.string(.settingsNetworkCenterSourceInputSource)).tag(ConnectionCenterSource.inputSource)
+                        Text(localization.string(.settingsNetworkCenterSourceBatteryPercentage)).tag(ConnectionCenterSource.batteryPercentage)
+                        Text(localization.string(.settingsNetworkCenterSourceChargingStatus)).tag(ConnectionCenterSource.chargingStatus)
                     } label: {
                         Label(localization.string(.settingsNetworkCenterSource), systemImage: "wifi")
                     }
                         .labelsHidden()
                 }
-                if settings.connectionCenterSource == .inputSource {
-                    Toggle(localization.string(.settingsNetworkCenterSourceNetworkWarnings), systemImage: "wifi", isOn: $settings.prioritizesNetworkErrorsOverInputSource)
+                if settings.connectionCenterSource == .chargingStatus {
+                    Text(localization.string(.settingsNetworkCenterSourceChargingStatusDescription))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if settings.connectionCenterSource != .network {
+                    Toggle(localization.string(.settingsNetworkCenterSourceNetworkWarnings), systemImage: "wifi", isOn: $settings.prioritizesNetworkErrors)
                 }
                 Toggle(localization.string(.settingsPopupOrderInputSource), systemImage: "slider.horizontal.3", isOn: Binding(
                     get: { settings.enabledPopupSections.contains(.inputSource) },
@@ -264,6 +281,64 @@ public struct MenuBarStatusSettingsView: View {
             if let error = helper.lastErrorMessage {
                 Text(error).font(.caption).foregroundStyle(.red)
             }
+        }
+    }
+
+    /// One top-gap marker choice per power state (#315).
+    private func markerPicker(
+        title: String,
+        selection: Binding<BatteryTopMarker>,
+        options: [BatteryTopMarker]
+    ) -> some View {
+        HStack(spacing: 12) {
+            Label(title, systemImage: "battery.100").accessibilityHidden(true)
+            Spacer(minLength: 12)
+            Picker(selection: selection) {
+                ForEach(options) { marker in
+                    Text(localization.string(localizationKey(for: marker))).tag(marker)
+                }
+            } label: {
+                Label(title, systemImage: "battery.100")
+            }
+                .labelsHidden()
+        }
+    }
+
+    /// nil = automatic: black/white on a battery-less Mac, the connected colour
+    /// otherwise (#309).
+    private var monochromeChargingPicker: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 12) {
+                Label(localization.string(.settingsBatteryMonochromeCharging), systemImage: "circle.lefthalf.filled")
+                    .accessibilityHidden(true)
+                Spacer(minLength: 12)
+                Picker(selection: monochromeChargingBinding) {
+                    Text(localization.string(.settingsBatteryMonochromeChargingAutomatic)).tag(Bool?.none)
+                    Text(localization.string(.settingsBatteryMonochromeChargingOff)).tag(Bool?.some(false))
+                    Text(localization.string(.settingsBatteryMonochromeChargingOn)).tag(Bool?.some(true))
+                } label: {
+                    Label(localization.string(.settingsBatteryMonochromeCharging), systemImage: "circle.lefthalf.filled")
+                }
+                .labelsHidden()
+            }
+            Text(localization.string(.settingsBatteryMonochromeChargingDescription))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var monochromeChargingBinding: Binding<Bool?> {
+        Binding(
+            get: { settings.monochromeChargingRing },
+            set: { settings.monochromeChargingRing = $0 }
+        )
+    }
+
+    private func localizationKey(for marker: BatteryTopMarker) -> LocalizationKey {
+        switch marker {
+        case .percentage: .settingsBatteryTopMarkerPercentage
+        case .bolt: .settingsBatteryTopMarkerBolt
+        case .plug: .settingsBatteryTopMarkerPlug
+        case .hidden: .settingsBatteryTopMarkerHidden
         }
     }
 

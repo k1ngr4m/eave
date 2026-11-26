@@ -56,6 +56,9 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
     private let chargingFrameCache = StatusBarChargingFrameCache()
     private let animationLayerPresenter = StatusBarAnimationLayerPresenter()
     private let renderCoalescer = IconRenderCoalescer()
+    #if DEBUG
+    private let alignmentDiagnostics = StatusBarAlignmentDiagnostics()
+    #endif
     var cachedChargingFrameCount: Int { chargingFrameCache.frameCount }
     var hasLayerBackedAnimation: Bool { animationLayerPresenter.isInstalled }
     var presentedImageForTesting: NSImage? { statusItem.button?.image }
@@ -239,6 +242,11 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
         button.target = self
         button.action = #selector(handleClick(_:))
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        #if DEBUG
+        alignmentDiagnostics?.didChange = { [weak self] in
+            self?.renderLatestScene()
+        }
+        #endif
     }
 
     private func observeAppearanceChanges() {
@@ -518,16 +526,44 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
             return
         }
 
+        var scene = scene
+        var iconSize = iconSize
+        var effectivePhase = phase
+        var forcesSplitPresentation = false
+        #if DEBUG
+        if let request = alignmentDiagnostics?.request {
+            scene = request.scene
+            iconSize = request.size
+            effectivePhase = request.animated
+                ? ChargingEffectPhase(step: request.phaseStep, stepsPerCycle: 40, kind: .steady)
+                : nil
+            forcesSplitPresentation = true
+        }
+        #endif
+
         let backingScale =
             button.window?.backingScaleFactor
             ?? NSScreen.main?.backingScaleFactor
             ?? 1
+        #if DEBUG
+        if let diagnostics = alignmentDiagnostics {
+            // One deferred observation per explicit fixture request/presentation;
+            // wait for AppKit's image-driven button resize, without polling.
+            DispatchQueue.main.async { [weak self, weak button] in
+                guard let self, let button else { return }
+                diagnostics.write(button: button, scale: backingScale, size: CGFloat(iconSize),
+                                  overlayFrame: self.animationLayerPresenter.frameForDiagnostics,
+                                  statusItemLength: self.statusItem.length,
+                                  overlayContentsScale: self.animationLayerPresenter.contentsScaleForDiagnostics)
+            }
+        }
+        #endif
         let key = StatusBarRenderKey(
             scene: scene,
             iconSize: iconSize,
             backingScale: backingScale,
             appearanceName: button.effectiveAppearance.name.rawValue,
-            phase: phase
+            phase: effectivePhase
         )
         guard renderCache.needsRender(key) else { return }
 
@@ -536,12 +572,19 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
             iconSize,
             backingScale,
             button.effectiveAppearance,
-            phase
+            effectivePhase
         ) else { return }
 
         // The button always carries the monochrome template image, so the system
         // keeps re-tinting it for the Space that is on top — including while a
-        // Space switch is being dragged (#112).
+        // Space switch is being dragged (#112). A colourless fixture scene still
+        // exercises the split presentation so the overlay layer is measurable.
+        if scene.chromaticRegions.isEmpty && !forcesSplitPresentation {
+            clearAnimationPresentation()
+            button.image = layers.base
+            renderCache.recordSuccessfulRender(key)
+            return
+        }
         button.image = layers.base
 
         guard let overlay = layers.overlay else {
@@ -553,7 +596,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
         if let frame = overlayFrame(
             overlay: overlay,
             scene: scene,
-            phase: phase,
+            phase: effectivePhase,
             key: key,
             iconSize: CGFloat(iconSize),
             backingScale: backingScale,
@@ -565,7 +608,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
                 iconSize: CGFloat(iconSize),
                 backingScale: backingScale
             )
-            if phase == nil { chargingFrameCache.reset() }
+            if effectivePhase == nil { chargingFrameCache.reset() }
         } else {
             // The overlay could not be produced; fall back to one custom raster so
             // the status colours still appear, even though they cannot re-tint.
@@ -575,7 +618,8 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
                 size: CGFloat(iconSize),
                 scale: backingScale,
                 appearance: button.effectiveAppearance,
-                phase: phase
+                phase: effectivePhase,
+                supersample: 2
             )
         }
         renderCache.recordSuccessfulRender(key)

@@ -41,6 +41,10 @@ final class StatusBarAnimationLayerPresenter {
                 "contents": NSNull(),
                 "position": NSNull()
             ]
+            // AppKit can resize the status button after a presentation; keep the
+            // coloured layer centred on the same content rect as the template
+            // view instead of leaving it at the pre-resize frame (#30).
+            layer.autoresizingMask = [.layerMinXMargin, .layerMaxXMargin, .layerMinYMargin, .layerMaxYMargin]
             parentLayer.addSublayer(layer)
             contentsLayer = layer
             hostView = view
@@ -55,6 +59,10 @@ final class StatusBarAnimationLayerPresenter {
     }
 
     var isInstalled: Bool { contentsLayer != nil }
+    #if DEBUG
+    var frameForDiagnostics: CGRect? { contentsLayer?.frame }
+    var contentsScaleForDiagnostics: CGFloat? { contentsLayer?.contentsScale }
+    #endif
 
     func clear() {
         let previousHostView = hostView
@@ -83,13 +91,7 @@ final class StatusBarAnimationLayerPresenter {
         // The status item centres its image in the button, so anchor the overlay
         // to the same centre. Using the icon's own size instead of the button's
         // bounds keeps the two aligned even before AppKit has resized the item.
-        let bounds = view.bounds
-        layer.frame = CGRect(
-            x: bounds.midX - contentSize.width / 2,
-            y: bounds.midY - contentSize.height / 2,
-            width: contentSize.width,
-            height: contentSize.height
-        )
+        layer.frame = StatusIconGeometry.contentFrame(in: view.bounds, contentSize: contentSize)
         layer.contentsScale = backingScale
         layer.contents = image
         CATransaction.commit()

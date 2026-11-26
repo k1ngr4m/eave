@@ -1,6 +1,15 @@
 import Foundation
 
 struct BatteryIconOptions: Equatable, Hashable, Sendable {
+    /// What the top gap shows while on battery (not on power) — the level
+    /// percentage or nothing (#315).
+    let onBatteryMarker: BatteryTopMarker
+    /// What the top gap shows while charging — percentage / bolt / plug / nothing.
+    let chargingMarker: BatteryTopMarker
+    /// What the top gap shows while connected to power without charging.
+    let connectedMarker: BatteryTopMarker
+    /// The decorative marker on a battery-less Mac (plug / bolt / nothing).
+    let noBatteryMarker: BatteryTopMarker
     let showsPercentage: Bool
     let showsChargingIndicator: Bool
     let showsChargingEffect: Bool
@@ -18,6 +27,12 @@ struct BatteryIconOptions: Equatable, Hashable, Sendable {
     let fullThreshold: Int
     let textScale: Double
     let ringStrokeScale: Double
+    /// The user's per-role colour overrides. `.standard` selects the system
+    /// semantic colours (the #188 baseline).
+    let batteryStatusColors: BatteryStatusColors
+    /// nil = automatic: black/white on a battery-less Mac, the connected colour
+    /// when a battery is present (#309).
+    let monochromeCharging: Bool?
 
     static let defaultTextScale = 1.8
     /// Kept in step with the stroke-style default so tuning the enum cannot
@@ -39,6 +54,11 @@ struct BatteryIconOptions: Equatable, Hashable, Sendable {
         ringStrokeScale: defaultRingStrokeScale
     )
 
+    /// Legacy-shaped initializer kept for older call sites (renderers, previews,
+    /// tests) that still speak in the two booleans plus the connected-percentage
+    /// choice. Passing only the legacy arguments reproduces their previous
+    /// behaviour exactly. New call sites (the settings store) pass the marker
+    /// arguments directly (#315).
     init(
         showsPercentage: Bool = true,
         showsChargingIndicator: Bool = true,
@@ -49,7 +69,13 @@ struct BatteryIconOptions: Equatable, Hashable, Sendable {
         showsPercentageWhenConnected: Bool = false,
         fullThreshold: Int = defaultFullThreshold,
         textScale: Double = defaultTextScale,
-        ringStrokeScale: Double = defaultRingStrokeScale
+        ringStrokeScale: Double = defaultRingStrokeScale,
+        batteryStatusColors: BatteryStatusColors = .standard,
+        onBatteryMarker: BatteryTopMarker? = nil,
+        chargingMarker: BatteryTopMarker? = nil,
+        connectedMarker: BatteryTopMarker? = nil,
+        noBatteryMarker: BatteryTopMarker? = nil,
+        monochromeCharging: Bool? = nil
     ) {
         self.showsPercentage = showsPercentage
         self.showsChargingIndicator = showsChargingIndicator
@@ -61,5 +87,20 @@ struct BatteryIconOptions: Equatable, Hashable, Sendable {
         self.fullThreshold = min(100, max(1, fullThreshold))
         self.textScale = textScale.isFinite ? min(3, max(1, textScale)) : Self.defaultTextScale
         self.ringStrokeScale = ringStrokeScale.isFinite ? min(2.5, max(0.5, ringStrokeScale)) : Self.defaultRingStrokeScale
+        self.batteryStatusColors = batteryStatusColors
+        self.monochromeCharging = monochromeCharging
+
+        let legacyOnBattery: BatteryTopMarker = showsPercentage ? .percentage : .hidden
+        self.onBatteryMarker = onBatteryMarker ?? legacyOnBattery
+        self.chargingMarker = chargingMarker
+            ?? (showsChargingIndicator ? .bolt : legacyOnBattery)
+        let legacyConnected: BatteryTopMarker
+        if showsChargingIndicator {
+            legacyConnected = showsPercentageWhenConnected && showsPercentage ? .percentage : .plug
+        } else {
+            legacyConnected = legacyOnBattery
+        }
+        self.connectedMarker = connectedMarker ?? legacyConnected
+        self.noBatteryMarker = noBatteryMarker ?? (showsChargingIndicator ? .plug : .hidden)
     }
 }

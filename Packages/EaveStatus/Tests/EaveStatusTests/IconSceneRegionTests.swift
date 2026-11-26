@@ -130,11 +130,11 @@ struct IconSceneRegionTests {
                 battery: .standard,
                 connection: .standard,
                 volume: .standard,
-                bluetooth: BluetoothAudioIconOptions(replacesNetworkIcon: true, usesVolumeColor: true)
+                bluetooth: BluetoothAudioIconOptions(usesVolumeColor: true)
             )
         )
 
-        #expect(scene.chromaticRegions == [.center, .footerFill])
+        #expect(scene.chromaticRegions == [.footerFill])
         #expect(scene.templateRegions.contains(.ringFill))
         #expect(scene.templateRegions.contains(.footerTrack))
     }
@@ -231,7 +231,7 @@ struct IconSceneRegionTests {
                     battery: .standard,
                     connection: .standard,
                     volume: .standard,
-                    bluetooth: BluetoothAudioIconOptions(replacesNetworkIcon: true, usesVolumeColor: true)
+                    bluetooth: BluetoothAudioIconOptions(usesVolumeColor: true)
                 )
             )),
             ("ethernet", mappedScene(snapshot: snapshot(percentage: 76, connection: .ethernet)))

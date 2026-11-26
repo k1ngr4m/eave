@@ -57,15 +57,18 @@ final class IconPresentationViewModel: ObservableObject {
     private let snapshots: AnyPublisher<StatusSnapshot, Never>
     private let preferences: AnyPublisher<IconPresentationSettings, Never>
     private let inputSources: AnyPublisher<InputSourceDescriptor?, Never>
+    private let highPowerModes: AnyPublisher<Bool, Never>
     private let resolveInputs: @MainActor (StatusSnapshot) -> IconPresentationInputs
     private let mapScene: IconSceneMapper
     private let snapshotScheduler: any IconPresentationScheduling
     private var snapshotSubscription: AnyCancellable?
     private var preferencesSubscription: AnyCancellable?
     private var inputSourcesSubscription: AnyCancellable?
+    private var highPowerModesSubscription: AnyCancellable?
     private var latestSnapshot: StatusSnapshot
     private var latestSettings: IconPresentationSettings
     private var latestInputSource: InputSourceDescriptor?
+    private var latestHighPowerMode = false
     private var receivedSnapshotForStart = false
     private var receivedSettingsForStart = false
     private var receivedInputSourceForStart = false
@@ -77,6 +80,7 @@ final class IconPresentationViewModel: ObservableObject {
         snapshots: AnyPublisher<StatusSnapshot, Never>,
         preferences: AnyPublisher<IconPresentationSettings, Never>,
         inputSources: AnyPublisher<InputSourceDescriptor?, Never> = Empty<InputSourceDescriptor?, Never>().eraseToAnyPublisher(),
+        highPowerModes: AnyPublisher<Bool, Never> = Empty<Bool, Never>().eraseToAnyPublisher(),
         resolveInputs: @escaping @MainActor (StatusSnapshot) -> IconPresentationInputs,
         mapScene: @escaping IconSceneMapper = { inputs, configuration in
             IconPresentationMapper.scene(inputs: inputs, configuration: configuration)
@@ -86,6 +90,7 @@ final class IconPresentationViewModel: ObservableObject {
         self.snapshots = snapshots
         self.preferences = preferences
         self.inputSources = inputSources
+        self.highPowerModes = highPowerModes
         self.resolveInputs = resolveInputs
         self.mapScene = mapScene
         self.snapshotScheduler = snapshotScheduler
@@ -95,6 +100,7 @@ final class IconPresentationViewModel: ObservableObject {
             snapshot: snapshot,
             settings: settings,
             inputSource: nil,
+            isHighPowerMode: false,
             resolveInputs: resolveInputs,
             mapScene: mapScene
         )
@@ -122,6 +128,11 @@ final class IconPresentationViewModel: ObservableObject {
                 self?.receive(deliveredInputSource)
             }
         }
+        highPowerModesSubscription = highPowerModes.sink { [weak self] isHighPowerMode in
+            MainActor.assumeIsolated {
+                self?.receive(highPowerMode: isHighPowerMode)
+            }
+        }
     }
 
     func stop() {
@@ -129,9 +140,11 @@ final class IconPresentationViewModel: ObservableObject {
         snapshotSubscription?.cancel()
         preferencesSubscription?.cancel()
         inputSourcesSubscription?.cancel()
+        highPowerModesSubscription?.cancel()
         snapshotSubscription = nil
         preferencesSubscription = nil
         inputSourcesSubscription = nil
+        highPowerModesSubscription = nil
         receivedSnapshotForStart = false
         receivedSettingsForStart = false
         receivedInputSourceForStart = false
@@ -188,6 +201,15 @@ final class IconPresentationViewModel: ObservableObject {
         publishLatestOutput()
     }
 
+    /// High Power Mode changes repaint immediately: the user just moved the
+    /// Power Mode control and the icon colour is the feedback (#235).
+    private func receive(highPowerMode: Bool) {
+        latestHighPowerMode = highPowerMode
+        guard synchronizedStart else { return }
+        snapshotScheduler.cancel()
+        publishLatestOutput()
+    }
+
     private func publishWhenStartInputsAreReady() {
         guard receivedSnapshotForStart, receivedSettingsForStart else { return }
         synchronizedStart = true
@@ -200,6 +222,7 @@ final class IconPresentationViewModel: ObservableObject {
             snapshot: latestSnapshot,
             settings: latestSettings,
             inputSource: latestInputSource,
+            isHighPowerMode: latestHighPowerMode,
             resolveInputs: resolveInputs,
             mapScene: mapScene
         )
@@ -211,18 +234,29 @@ final class IconPresentationViewModel: ObservableObject {
         snapshot: StatusSnapshot,
         settings: IconPresentationSettings,
         inputSource: InputSourceDescriptor?,
+        isHighPowerMode: Bool,
         resolveInputs: @MainActor (StatusSnapshot) -> IconPresentationInputs,
         mapScene: IconSceneMapper
     ) -> IconPresentationOutput {
         let scene = mapScene(
-            resolvedInputs(snapshot: snapshot, inputSource: inputSource, resolveInputs: resolveInputs),
+            resolvedInputs(
+                snapshot: snapshot,
+                inputSource: inputSource,
+                isHighPowerMode: isHighPowerMode,
+                resolveInputs: resolveInputs
+            ),
             settings.configuration
         )
         let menuBarTestScene: IconSceneState?
         if settings.testsChargingEffect {
             let projected = ChargingEffectTestMode.snapshot(snapshot, enabled: true)
             menuBarTestScene = mapScene(
-                resolvedInputs(snapshot: projected, inputSource: inputSource, resolveInputs: resolveInputs),
+                resolvedInputs(
+                    snapshot: projected,
+                    inputSource: inputSource,
+                    isHighPowerMode: isHighPowerMode,
+                    resolveInputs: resolveInputs
+                ),
                 settings.configuration
             )
         } else {
@@ -244,13 +278,15 @@ final class IconPresentationViewModel: ObservableObject {
     private static func resolvedInputs(
         snapshot: StatusSnapshot,
         inputSource: InputSourceDescriptor?,
+        isHighPowerMode: Bool,
         resolveInputs: @MainActor (StatusSnapshot) -> IconPresentationInputs
     ) -> IconPresentationInputs {
         let inputs = resolveInputs(snapshot)
         return IconPresentationInputs(
             snapshot: inputs.snapshot,
             audioIcon: inputs.audioIcon,
-            inputSource: inputSource?.resolvedForDrawing()
+            inputSource: inputSource?.resolvedForDrawing(),
+            isHighPowerMode: isHighPowerMode
         )
     }
 }

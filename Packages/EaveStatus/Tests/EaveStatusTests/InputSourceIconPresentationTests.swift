@@ -77,14 +77,14 @@ final class InputSourceIconPresentationTests: XCTestCase {
         )))
     }
 
-    func testBatteryPercentageInTheConnectionSlotStillWins() {
+    func testBatteryPercentageSourceStillWins() {
         let scene = scene(
             snapshot: snapshot(batteryPercentage: 68),
             inputSource: descriptor(iconURL: iconURL),
-            configuration: configuration(centerSource: .inputSource, showsPercentageInConnectionSlot: true)
+            configuration: configuration(centerSource: .batteryPercentage)
         )
 
-        XCTAssertEqual(scene.center, .text(IconTextState(text: "68", color: .primary, scale: 1)))
+        XCTAssertEqual(scene.center, .text(IconTextState(text: "68", color: .primary, scale: wifiScale)))
     }
 
     func testNetworkOutageOverridesTheInputSourceWhenAskedTo() {
@@ -141,31 +141,25 @@ final class InputSourceIconPresentationTests: XCTestCase {
         )))
     }
 
-    func testMissingSourceFallsBackToTheBluetoothReplacement() {
+    func testBluetoothDeviceSourceDrawsTheBluetoothGlyph() {
         let scene = scene(
             snapshot: snapshot(device: AudioOutputDevice(id: 42, name: "AirPods Pro", uid: "test-bluetooth", isCurrent: true, volume: 0.6, transport: .bluetooth)),
             inputSource: nil,
-            configuration: configuration(
-                centerSource: .inputSource,
-                bluetoothReplacesNetworkIcon: true
-            )
+            configuration: configuration(centerSource: .bluetoothDevice)
         )
 
         XCTAssertEqual(
             scene.center?.colorRole,
             .bluetooth,
-            "a missing input source must fall back to the shipped bluetooth replacement"
+            "the bluetooth device source draws the audio glyph"
         )
     }
 
-    func testInputSourceWinsOverTheBluetoothReplacement() {
+    func testInputSourceWinsOverTheBluetoothDevice() {
         let scene = scene(
             snapshot: snapshot(device: AudioOutputDevice(id: 42, name: "AirPods Pro", uid: "test-bluetooth", isCurrent: true, volume: 0.6, transport: .bluetooth)),
             inputSource: descriptor(iconURL: iconURL),
-            configuration: configuration(
-                centerSource: .inputSource,
-                bluetoothReplacesNetworkIcon: true
-            )
+            configuration: configuration(centerSource: .inputSource)
         )
 
         XCTAssertEqual(scene.center, .symbol(IconSymbolState(
@@ -175,36 +169,36 @@ final class InputSourceIconPresentationTests: XCTestCase {
         )))
     }
 
-    func testAutomaticModeIgnoresTheInputSourceEntirely() {
+    func testNetworkModeIgnoresTheInputSourceEntirely() {
         let snapshot = snapshot()
         let without = scene(
             snapshot: snapshot,
             inputSource: nil,
-            configuration: configuration(centerSource: .automatic)
+            configuration: configuration(centerSource: .network)
         )
         let with = scene(
             snapshot: snapshot,
             inputSource: descriptor(iconURL: iconURL),
-            configuration: configuration(centerSource: .automatic)
+            configuration: configuration(centerSource: .network)
         )
 
         XCTAssertEqual(with, without)
     }
 
-    func testAutomaticFallbackRendersTheSameSceneAsTheShippedDecision() {
+    func testInputSourceFallbackWithoutASourceRendersTheNetworkGlyph() {
         let snapshot = snapshot(wifi: WiFiStatus(state: .noInternet, rssi: nil))
         let fallback = scene(
             snapshot: snapshot,
             inputSource: nil,
             configuration: configuration(centerSource: .inputSource)
         )
-        let automatic = scene(
+        let network = scene(
             snapshot: snapshot,
             inputSource: nil,
-            configuration: configuration(centerSource: .automatic)
+            configuration: configuration(centerSource: .network)
         )
 
-        XCTAssertEqual(fallback, automatic)
+        XCTAssertEqual(fallback, network)
     }
 
     // MARK: - Fixtures
@@ -250,23 +244,17 @@ final class InputSourceIconPresentationTests: XCTestCase {
     private func configuration(
         centerSource: ConnectionCenterSource,
         prioritizesNetworkErrors: Bool = true,
-        bluetoothReplacesNetworkIcon: Bool = false,
-        showsPercentageInConnectionSlot: Bool = false,
         wifiScale: Double = 1.6
     ) -> IconPresentationConfiguration {
         IconPresentationConfiguration(
             battery: .standard,
             connection: ConnectionIconOptions(
-                showsBatteryPercentageInConnectionSlot: showsPercentageInConnectionSlot,
                 centerSource: centerSource,
-                prioritizesNetworkErrorsOverInputSource: prioritizesNetworkErrors,
+                prioritizesNetworkErrors: prioritizesNetworkErrors,
                 wifiScale: wifiScale
             ),
             volume: .standard,
-            bluetooth: BluetoothAudioIconOptions(
-                replacesNetworkIcon: bluetoothReplacesNetworkIcon,
-                prioritizesNetworkErrors: true
-            )
+            bluetooth: .standard
         )
     }
 

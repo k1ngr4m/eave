@@ -43,36 +43,41 @@ extension SettingsStore {
     }
 
     private var batteryInputsPublisher: AnyPublisher<BatteryAppearanceInputs, Never> {
-        Publishers.CombineLatest4(
-            $showsBatteryPercentage,
-            $showsChargingIndicator,
-            $usesBatteryStatusColors,
-            $batteryCriticalThreshold
-        )
-        .combineLatest(
+        Publishers.CombineLatest3(
             Publishers.CombineLatest4(
-                $showsPercentageWhenConnected,
+                $batteryOnBatteryMarker,
+                $batteryChargingMarker,
+                $batteryConnectedMarker,
+                $batteryNoBatteryMarker
+            ),
+            Publishers.CombineLatest4(
+                $usesBatteryStatusColors,
+                $batteryCriticalThreshold,
                 $batterySymbolScale,
-                $showsChargingEffect,
-                $showsChargingBoltHeartbeat
+                $showsChargingEffect
+            ),
+            Publishers.CombineLatest4(
+                $showsChargingBoltHeartbeat,
+                $monochromeChargingRing,
+                $batteryStatusColors,
+                $batteryFullThreshold
             )
-        ) { values, additionalInputs in
+        )
+        .map { markers, colors, switches in
             BatteryAppearanceInputs(
-                showsPercentage: values.0,
-                showsChargingIndicator: values.1,
-                usesStatusColors: values.2,
-                criticalThreshold: values.3,
-                showsPercentageWhenConnected: additionalInputs.0,
-                symbolScale: additionalInputs.1,
-                showsChargingEffect: additionalInputs.2,
-                showsChargingBoltHeartbeat: additionalInputs.3,
-                fullThreshold: Self.defaultBatteryFullThreshold
+                onBatteryMarker: markers.0,
+                chargingMarker: markers.1,
+                connectedMarker: markers.2,
+                noBatteryMarker: markers.3,
+                usesStatusColors: colors.0,
+                criticalThreshold: colors.1,
+                textScale: colors.2 * BatteryIconOptions.defaultTextScale,
+                showsChargingEffect: colors.3,
+                showsChargingBoltHeartbeat: switches.0,
+                monochromeChargingRing: switches.1,
+                batteryStatusColors: switches.2,
+                fullThreshold: Self.clampedBatteryFullThreshold(switches.3)
             )
-        }
-        .combineLatest($batteryFullThreshold) { inputs, fullThreshold in
-            var updated = inputs
-            updated.fullThreshold = Self.clampedBatteryFullThreshold(fullThreshold)
-            return updated
         }
         .eraseToAnyPublisher()
     }
@@ -84,36 +89,16 @@ extension SettingsStore {
             $showsWiFiIconForTemporaryConnection,
             $showsWiFiIconForInternetSharing
         )
-        .combineLatest($wifiSymbolScale) { values, wifiScale in
+        .combineLatest($connectionCenterSource, $prioritizesNetworkErrors, $wifiSymbolScale) {
+            values, centerSource, prioritizesNetworkErrors, wifiScale in
             ConnectionIconOptions(
                 showsWiFiIconForEthernet: values.0,
                 showsWiFiIconForHotspot: values.1,
                 showsWiFiIconForTemporaryConnection: values.2,
                 showsWiFiIconForInternetSharing: values.3,
-                wifiScale: wifiScale
-            )
-        }
-        .combineLatest($showsBatteryPercentageInConnectionSlot) { options, showsPercentage in
-            ConnectionIconOptions(
-                showsWiFiIconForEthernet: options.showsWiFiIconForEthernet,
-                showsWiFiIconForHotspot: options.showsWiFiIconForHotspot,
-                showsWiFiIconForTemporaryConnection: options.showsWiFiIconForTemporaryConnection,
-                showsWiFiIconForInternetSharing: options.showsWiFiIconForInternetSharing,
-                showsBatteryPercentageInConnectionSlot: showsPercentage,
-                wifiScale: options.wifiScale
-            )
-        }
-        .combineLatest($connectionCenterSource, $prioritizesNetworkErrorsOverInputSource) {
-            options, centerSource, prioritizesNetworkErrors in
-            ConnectionIconOptions(
-                showsWiFiIconForEthernet: options.showsWiFiIconForEthernet,
-                showsWiFiIconForHotspot: options.showsWiFiIconForHotspot,
-                showsWiFiIconForTemporaryConnection: options.showsWiFiIconForTemporaryConnection,
-                showsWiFiIconForInternetSharing: options.showsWiFiIconForInternetSharing,
-                showsBatteryPercentageInConnectionSlot: options.showsBatteryPercentageInConnectionSlot,
                 centerSource: centerSource,
-                prioritizesNetworkErrorsOverInputSource: prioritizesNetworkErrors,
-                wifiScale: options.wifiScale
+                prioritizesNetworkErrors: prioritizesNetworkErrors,
+                wifiScale: wifiScale
             )
         }
         .removeDuplicates()
@@ -122,21 +107,16 @@ extension SettingsStore {
 
     private var bluetoothOptionsPublisher: AnyPublisher<BluetoothAudioIconOptions, Never> {
         Publishers.CombineLatest4(
-            $replacesNetworkIconWithBluetoothAudio,
             $usesBluetoothAudioVolumeColor,
-            $prioritizesNetworkErrorsOverBluetoothAudio,
-            $bluetoothSymbolScale
+            $bluetoothSymbolScale,
+            $bluetoothNetworkIconSymbolName,
+            $bluetoothAudioIconChoiceRawValue
         )
-        .combineLatest($bluetoothNetworkIconSymbolName) { values, symbolOverride in
-            (values, symbolOverride)
-        }
-        .combineLatest($bluetoothAudioIconChoiceRawValue) { values, choiceRawValue in
+        .map { usesVolumeColor, symbolScale, symbolOverride, choiceRawValue in
             BluetoothAudioIconOptions(
-                replacesNetworkIcon: values.0.0,
-                usesVolumeColor: values.0.1,
-                prioritizesNetworkErrors: values.0.2,
-                symbolScale: values.0.3,
-                networkIconSymbolOverride: values.1,
+                usesVolumeColor: usesVolumeColor,
+                symbolScale: symbolScale,
+                networkIconSymbolOverride: symbolOverride,
                 iconChoice: BluetoothAudioIconChoice.persisted(choiceRawValue) { symbol in
                     NSImage(systemSymbolName: symbol, accessibilityDescription: nil) != nil
                 }
@@ -150,28 +130,34 @@ extension SettingsStore {
 /// The battery settings that are not shared with another option group, carried
 /// with names so the `CombineLatest` chain never destructures nested tuples.
 private struct BatteryAppearanceInputs {
-    var showsPercentage: Bool
-    var showsChargingIndicator: Bool
+    var onBatteryMarker: BatteryTopMarker
+    var chargingMarker: BatteryTopMarker
+    var connectedMarker: BatteryTopMarker
+    var noBatteryMarker: BatteryTopMarker
     var usesStatusColors: Bool
     var criticalThreshold: Double
-    var showsPercentageWhenConnected: Bool
-    var symbolScale: Double
+    var textScale: Double
     var showsChargingEffect: Bool
     var showsChargingBoltHeartbeat: Bool
+    var monochromeChargingRing: Bool?
+    var batteryStatusColors: BatteryStatusColors
     var fullThreshold: Double
 
     func options(ringStrokeScale: Double) -> BatteryIconOptions {
         BatteryIconOptions(
-            showsPercentage: showsPercentage,
-            showsChargingIndicator: showsChargingIndicator,
             showsChargingEffect: showsChargingEffect,
             showsChargingBoltHeartbeat: showsChargingBoltHeartbeat,
             usesStatusColors: usesStatusColors,
             criticalThreshold: Int(criticalThreshold.rounded()),
-            showsPercentageWhenConnected: showsPercentageWhenConnected,
             fullThreshold: Int(fullThreshold.rounded()),
-            textScale: symbolScale * BatteryIconOptions.defaultTextScale,
-            ringStrokeScale: ringStrokeScale
+            textScale: textScale,
+            ringStrokeScale: ringStrokeScale,
+            batteryStatusColors: batteryStatusColors,
+            onBatteryMarker: onBatteryMarker,
+            chargingMarker: chargingMarker,
+            connectedMarker: connectedMarker,
+            noBatteryMarker: noBatteryMarker,
+            monochromeCharging: monochromeChargingRing
         )
     }
 }

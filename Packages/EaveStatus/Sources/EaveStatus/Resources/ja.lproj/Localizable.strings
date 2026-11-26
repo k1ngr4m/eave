@@ -468,3 +468,24 @@
 "settings.moveUp" = "Move up";
 "settings.moveDown" = "Move down";
 "battery.lowPowerMode.signedBuildRequired" = "Requires a build signed by the Eave team and approval to run in the background.";
+
+/* Ported icon features (#253 #309 #315) */
+"settings.network.centerSource.network" = "ネットワークアイコン";
+"settings.network.centerSource.bluetoothDevice" = "Bluetoothデバイス";
+"settings.network.centerSource.batteryPercentage" = "バッテリー残量";
+"settings.network.centerSource.chargingStatus" = "充電状態";
+"settings.network.centerSource.chargingStatus.description" = "このモードでは、アイコンの二重描画を避けるため上部のアーチにバッテリー残量を表示します。";
+"settings.battery.topMarkerGroup" = "上部インジケータ";
+"settings.battery.topMarker.onBattery" = "バッテリー動作時";
+"settings.battery.topMarker.charging" = "充電中";
+"settings.battery.topMarker.connected" = "電源接続時";
+"settings.battery.topMarker.noBattery" = "バッテリーなしのMac";
+"settings.battery.topMarker.percentage" = "残量パーセント";
+"settings.battery.topMarker.bolt" = "稲妻";
+"settings.battery.topMarker.plug" = "電源プラグ";
+"settings.battery.topMarker.hidden" = "表示しない";
+"settings.battery.monochromeCharging" = "充電時に白黒で表示";
+"settings.battery.monochromeChargingDescription" = "充電中 / 電源接続時を白黒で描画します。バッテリーのないMacでは既定で有効です。";
+"settings.battery.monochromeChargingAutomatic" = "自動";
+"settings.battery.monochromeChargingOn" = "白黒";
+"settings.battery.monochromeChargingOff" = "ステータスカラー";

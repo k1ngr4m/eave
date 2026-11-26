@@ -470,3 +470,24 @@
 
 "settings.appleDeviceConnectionHelp" = "Connect an iPhone or iPad by USB and trust this Mac first. Wireless reads require Finder Wi-Fi syncing. Apple Watch battery is read through its paired iPhone. Turn off a device to stop displaying and reading it. Bluetooth device lists and battery levels must also be enabled.";
 "battery.lowPowerMode.signedBuildRequired" = "Requires a build signed by the Eave team and approval to run in the background.";
+
+/* Ported icon features (#253 #309 #315) */
+"settings.network.centerSource.network" = "Network icon";
+"settings.network.centerSource.bluetoothDevice" = "Bluetooth device";
+"settings.network.centerSource.batteryPercentage" = "Battery percentage";
+"settings.network.centerSource.chargingStatus" = "Charging status";
+"settings.network.centerSource.chargingStatus.description" = "While this mode is selected, the top arc shows the level percentage so the icon is not drawn twice.";
+"settings.battery.topMarkerGroup" = "Top indicator";
+"settings.battery.topMarker.onBattery" = "On battery";
+"settings.battery.topMarker.charging" = "While charging";
+"settings.battery.topMarker.connected" = "Connected to power";
+"settings.battery.topMarker.noBattery" = "Mac without battery";
+"settings.battery.topMarker.percentage" = "Percentage";
+"settings.battery.topMarker.bolt" = "Lightning bolt";
+"settings.battery.topMarker.plug" = "Power plug";
+"settings.battery.topMarker.hidden" = "Nothing";
+"settings.battery.monochromeCharging" = "Black & white while charging";
+"settings.battery.monochromeChargingDescription" = "Draws the charging and connected colours in plain black or white. A Mac without a battery defaults to this.";
+"settings.battery.monochromeChargingAutomatic" = "Automatic";
+"settings.battery.monochromeChargingOn" = "Black & white";
+"settings.battery.monochromeChargingOff" = "Status colours";

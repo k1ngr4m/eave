@@ -5,46 +5,112 @@ enum IconPresentationMapper {
         inputs: IconPresentationInputs,
         configuration: IconPresentationConfiguration
     ) -> IconSceneState {
-        IconSceneState(
-            outerRing: batteryState(inputs.snapshot.battery, options: configuration.battery),
+        // #253: the "charging status inside the ring" middle-icon mode draws the
+        // battery/charging status in the centre. The level percentage lives there
+        // while on battery, so the top gap closes to keep that number from being
+        // drawn twice. While charging / on power the centre shows the bolt or
+        // plug instead, so the top gap stays available and keeps the level
+        // percentage visible (see `batteryState`).
+        let battery = inputs.snapshot.battery
+        let chargingStatusCenter = configuration.connection.centerSource == .chargingStatus
+            && battery.isPresent
+        let closesRing = chargingStatusCenter
+            && !battery.isCharging
+            && !battery.isConnectedToPower
+        return IconSceneState(
+            outerRing: batteryState(
+                battery,
+                isHighPowerMode: inputs.isHighPowerMode,
+                options: configuration.battery,
+                closesRing: closesRing,
+                chargingStatusCenter: chargingStatusCenter
+            ),
             center: centerState(inputs: inputs, configuration: configuration),
             footer: footerState(inputs.snapshot.volume, options: configuration.volume,
-                                bluetoothOptions: configuration.bluetooth)
+                                bluetoothOptions: configuration.bluetooth),
+            statusColors: configuration.battery.usesStatusColors
+                ? configuration.battery.batteryStatusColors : .standard
         )
     }
 
-    private static func batteryState(_ battery: BatteryStatus, options: BatteryIconOptions) -> OuterRingState {
+    private static func batteryState(
+        _ battery: BatteryStatus,
+        isHighPowerMode: Bool,
+        options: BatteryIconOptions,
+        closesRing: Bool,
+        chargingStatusCenter: Bool
+    ) -> OuterRingState {
+        // A Mac with no battery has no real level, so its ring is a full
+        // decorative circle that never shows the placeholder 100%. Its colour
+        // still follows the status palette: a battery-less Mac is always on AC
+        // power, so the connected colour applies, and Low/High Power Mode keep
+        // their precedence. The top gap may carry the chosen decorative bolt or
+        // plug marker (see `batteryGapContent`).
+        let isPresent = battery.isPresent
+        // nil means automatic: a battery-less Mac defaults to black/white, a
+        // present battery keeps the status colours (#309).
+        let monochromeCharging = options.monochromeCharging ?? !isPresent
         let role = options.usesStatusColors
-            ? StatusMappings.batteryColorRole(battery, criticalThreshold: options.criticalThreshold)
+            ? StatusMappings.batteryColorRole(
+                battery,
+                criticalThreshold: options.criticalThreshold,
+                isHighPowerMode: isHighPowerMode,
+                treatAsConnected: !isPresent,
+                monochromeCharging: monochromeCharging
+            )
             : .foreground
         let color: IconColorRole = switch role {
         case .foreground: .primary
         case .critical: .critical
         case .lowPower: .lowPower
+        case .highPower: .highPower
         case .charging: .powered
         }
-        let gapContent = StatusMappings.batteryGapContent(battery, options: options)
-        let gap: RingGapStyle = switch gapContent {
-        case .empty: .closed
-        case .percentage: .value
-        case .bolt, .plug: .indicator
+
+        let naturalGapContent = StatusMappings.batteryGapContent(battery, options: options)
+        let gapContent: BatteryGapContent
+        if closesRing {
+            // On battery the level percentage lives in the centre, so the top
+            // gap closes and the ring runs the full 0–100% sweep (#253).
+            gapContent = naturalGapContent
+        } else if chargingStatusCenter {
+            // While charging / on power the centre carries the bolt or plug, so
+            // the top gap keeps the level percentage and avoids a second glyph.
+            let wantsPercentage = options.showsPercentage
+                || (!battery.isCharging && battery.isConnectedToPower
+                    && options.showsPercentageWhenConnected)
+            gapContent = wantsPercentage ? .percentage : .empty
+        } else {
+            gapContent = naturalGapContent
         }
-        let accessory: RingAccessoryState? = switch gapContent {
-        case .empty: nil
-        case .percentage:
-            .text(IconTextState(text: "\(battery.percentage)", color: .primary, scale: options.textScale))
-        case .bolt:
-            .symbol(IconSymbolState(
-                source: .primitive(.bolt),
-                color: .primary,
-                scale: options.textScale
-            ))
-        case .plug:
-            .symbol(IconSymbolState(
-                source: .primitive(.plug),
-                color: .primary,
-                scale: options.textScale
-            ))
+        let gap: RingGapStyle
+        let accessory: RingAccessoryState?
+        if closesRing {
+            gap = .closed
+            accessory = nil
+        } else {
+            gap = switch gapContent {
+            case .empty: .closed
+            case .percentage: .value
+            case .bolt, .plug: .indicator
+            }
+            accessory = switch gapContent {
+                case .empty: nil
+                case .percentage:
+                    .text(IconTextState(text: "\(battery.percentage)", color: .primary, scale: options.textScale))
+                case .bolt:
+                    .symbol(IconSymbolState(
+                        source: .primitive(.bolt),
+                        color: .primary,
+                        scale: options.textScale
+                    ))
+                case .plug:
+                    .symbol(IconSymbolState(
+                        source: .primitive(.plug),
+                        color: .primary,
+                        scale: options.textScale
+                    ))
+                }
         }
         let effect: RingEffectState? = options.showsChargingEffect
                 && battery.isPresent
@@ -62,10 +128,12 @@ enum IconPresentationMapper {
         return OuterRingState(
             segments: [
                 RingSegmentState(
-                    progress: StatusMappings.batteryProgress(
-                        battery,
-                        fullThreshold: options.fullThreshold
-                    ),
+                    progress: isPresent
+                        ? StatusMappings.batteryProgress(
+                            battery,
+                            fullThreshold: options.fullThreshold
+                        )
+                        : 1,
                     color: color
                 )
             ],
@@ -85,29 +153,46 @@ enum IconPresentationMapper {
         let connectionOptions = configuration.connection
         let bluetoothOptions = configuration.bluetooth
 
-        if connectionOptions.showsBatteryPercentageInConnectionSlot, battery.isPresent {
-            return .text(IconTextState(text: "\(battery.percentage)", color: .primary, scale: 1))
+        // A genuine network outage overrides every selected content source: the
+        // centre slot must stay honest about a dead link.
+        if connectionOptions.prioritizesNetworkErrors,
+           StatusMappings.isNetworkOffline(
+               wifi: snapshot.wifi,
+               connection: snapshot.connection
+           ) {
+            return networkState(snapshot: snapshot, options: connectionOptions)
         }
 
-        // The user asked the centre slot to carry the current input source.
-        // Everything below this branch is the shipped `.automatic` decision,
-        // which also serves as the fallback whenever no source can be drawn.
-        if connectionOptions.centerSource == .inputSource,
-           let inputSource = inputs.inputSource,
-           !(connectionOptions.prioritizesNetworkErrorsOverInputSource
-               && StatusMappings.isNetworkOffline(
-                   wifi: snapshot.wifi,
-                   connection: snapshot.connection
-               )) {
+        // #253: the charging status lives in the centre — the bolt or plug while
+        // on power, the level percentage while on battery. A battery-less Mac
+        // falls back to the network glyph instead of inventing a status.
+        if connectionOptions.centerSource == .chargingStatus, battery.isPresent {
+            let textScale = connectionOptions.wifiScale
+            if battery.isCharging, !battery.isCharged {
+                return .symbol(IconSymbolState(source: .primitive(.bolt), color: .primary, scale: textScale))
+            }
+            if battery.isConnectedToPower {
+                return .symbol(IconSymbolState(source: .primitive(.plug), color: .primary, scale: textScale))
+            }
+            return .text(IconTextState(text: "\(battery.percentage)", color: .primary, scale: textScale))
+        }
+
+        // The level numerals move into the ring; a battery-less Mac has no real
+        // level to show.
+        if connectionOptions.centerSource == .batteryPercentage, battery.isPresent {
+            return .text(IconTextState(text: "\(battery.percentage)", color: .primary,
+                                       scale: connectionOptions.wifiScale))
+        }
+
+        if connectionOptions.centerSource == .inputSource, let inputSource = inputs.inputSource {
             return inputSourceCenterState(inputSource, scale: connectionOptions.wifiScale)
         }
 
-        if StatusMappings.shouldReplaceNetworkIcon(
-            currentDevice: snapshot.volume.currentDevice,
-            wifi: snapshot.wifi,
-            connection: snapshot.connection,
-            options: bluetoothOptions
-        ) {
+        if connectionOptions.centerSource == .bluetoothDevice,
+           StatusMappings.canShowBluetoothIcon(
+               currentDevice: snapshot.volume.currentDevice,
+               options: bluetoothOptions
+           ) {
             let source: IconSymbolSource
             if let override = bluetoothOptions.networkIconSymbolOverride {
                 // The explicitly picked Bluetooth device always wins over the
@@ -124,14 +209,22 @@ enum IconPresentationMapper {
             return .symbol(IconSymbolState(source: source, color: .bluetooth, scale: bluetoothOptions.symbolScale))
         }
 
+        return networkState(snapshot: snapshot, options: connectionOptions)
+    }
+
+    /// The plain network glyph: Ethernet's port or the Wi-Fi state ladder.
+    private static func networkState(
+        snapshot: StatusSnapshot,
+        options: ConnectionIconOptions
+    ) -> CenterState? {
         if snapshot.connection == .ethernet {
-            if connectionOptions.showsWiFiIconForEthernet {
-                return wifiSymbol(variableValue: 1, color: .primary, scale: connectionOptions.wifiScale)
+            if options.showsWiFiIconForEthernet {
+                return wifiSymbol(variableValue: 1, color: .primary, scale: options.wifiScale)
             }
             return .symbol(IconSymbolState(source: .primitive(.wiredPort), color: .primary, scale: 1))
         }
 
-        return wifiState(snapshot.wifi, options: connectionOptions)
+        return wifiState(snapshot.wifi, options: options)
     }
 
     /// The input-source glyph: the source's own icon, then its short label,

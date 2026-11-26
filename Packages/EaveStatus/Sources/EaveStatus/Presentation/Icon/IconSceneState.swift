@@ -2,15 +2,20 @@ struct IconSceneState: Equatable, Hashable, Sendable {
     let outerRing: OuterRingState?
     let center: CenterState?
     let footer: FooterState?
+    /// The per-role colour overrides the mapper resolved for this scene; the
+    /// renderer applies them to the appearance palette before drawing (#188).
+    let statusColors: BatteryStatusColors
 
     init(
         outerRing: OuterRingState? = nil,
         center: CenterState? = nil,
-        footer: FooterState? = nil
+        footer: FooterState? = nil,
+        statusColors: BatteryStatusColors = .standard
     ) {
         self.outerRing = outerRing
         self.center = center
         self.footer = footer
+        self.statusColors = statusColors
     }
 }
 
@@ -113,6 +118,36 @@ extension FooterState {
         switch self {
         case let .dots(dots): dots.color
         case let .arc(arc): arc.color
+        }
+    }
+}
+
+extension IconSceneState {
+    /// Tells a continuous volume *value* change apart from every other scene
+    /// change. The Dock uses this to coalesce continuous volume adjustment
+    /// without delaying settings or non-volume scene updates (#263).
+    ///
+    /// It is a value change only when the ring, centre and per-role colour
+    /// selections are untouched and the footer kept its kind, colour and stroke:
+    /// a dots↔arc switch, a stroke change, a colour change, or any ring/centre
+    /// change is a settings or device change and stays on the immediate path.
+    func isVolumeValueChange(from previous: IconSceneState) -> Bool {
+        guard outerRing == previous.outerRing,
+              center == previous.center,
+              statusColors == previous.statusColors,
+              footer != previous.footer else {
+            return false
+        }
+        switch (previous.footer, footer) {
+        case let (.some(.dots(old)), .some(.dots(new))):
+            return old.count == new.count
+                && old.color == new.color
+                && old.strokeScale == new.strokeScale
+        case let (.some(.arc(old)), .some(.arc(new))):
+            return old.color == new.color
+                && old.strokeScale == new.strokeScale
+        default:
+            return false
         }
     }
 }

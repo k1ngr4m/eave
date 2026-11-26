@@ -13,11 +13,10 @@ final class BluetoothSettingsTests: XCTestCase {
 
         settings.setPopupSection(.bluetooth, enabled: true)
         settings.bluetoothSymbolScale = 1.2
-        settings.replacesNetworkIconWithBluetoothAudio = true
+        settings.connectionCenterSource = .bluetoothDevice
         settings.setBluetoothNetworkIconDevice(address: BluetoothBatteryReader.normalizedAddress(mouse.id), symbolName: "computermouse")
         settings.bluetoothAudioIconChoice = .headphones
         settings.usesBluetoothAudioVolumeColor = false
-        settings.prioritizesNetworkErrorsOverBluetoothAudio = false
         settings.showsBluetoothBatteryLevels = false
         settings.showsBluetoothDeviceList = true
         settings.maxVisibleBluetoothDevices = 3
@@ -31,12 +30,11 @@ final class BluetoothSettingsTests: XCTestCase {
         let saved = SettingsStore(defaults: defaults)
         XCTAssertTrue(saved.enabledPopupSections.contains(.bluetooth))
         XCTAssertEqual(saved.bluetoothSymbolScale, 1.2)
-        XCTAssertTrue(saved.replacesNetworkIconWithBluetoothAudio)
+        XCTAssertEqual(saved.connectionCenterSource, .bluetoothDevice)
         XCTAssertEqual(saved.bluetoothNetworkIconDeviceAddress, "AABBCCDDEE02")
         XCTAssertEqual(saved.bluetoothNetworkIconSymbolName, "computermouse")
         XCTAssertEqual(saved.bluetoothAudioIconChoice, .headphones)
         XCTAssertFalse(saved.usesBluetoothAudioVolumeColor)
-        XCTAssertFalse(saved.prioritizesNetworkErrorsOverBluetoothAudio)
         XCTAssertFalse(saved.showsBluetoothBatteryLevels)
         XCTAssertTrue(saved.showsBluetoothDeviceList)
         XCTAssertEqual(saved.maxVisibleBluetoothDevices, 3)

@@ -468,3 +468,24 @@
 "settings.moveUp" = "Move up";
 "settings.moveDown" = "Move down";
 "battery.lowPowerMode.signedBuildRequired" = "Requires a build signed by the Eave team and approval to run in the background.";
+
+/* Ported icon features (#253 #309 #315) */
+"settings.network.centerSource.network" = "네트워크 아이콘";
+"settings.network.centerSource.bluetoothDevice" = "블루투스 기기";
+"settings.network.centerSource.batteryPercentage" = "배터리 잔량";
+"settings.network.centerSource.chargingStatus" = "충전 상태";
+"settings.network.centerSource.chargingStatus.description" = "이 모드에서는 아이콘이 중복 표시되지 않도록 상단 아치에 배터리 잔량을 표시합니다.";
+"settings.battery.topMarkerGroup" = "상단 표시";
+"settings.battery.topMarker.onBattery" = "배터리 사용 시";
+"settings.battery.topMarker.charging" = "충전 중";
+"settings.battery.topMarker.connected" = "전원 연결 시";
+"settings.battery.topMarker.noBattery" = "배터리 없는 Mac";
+"settings.battery.topMarker.percentage" = "잔량 백분율";
+"settings.battery.topMarker.bolt" = "번개";
+"settings.battery.topMarker.plug" = "전원 플러그";
+"settings.battery.topMarker.hidden" = "표시 안 함";
+"settings.battery.monochromeCharging" = "충전 중 흑백 표시";
+"settings.battery.monochromeChargingDescription" = "충전 / 전원 연결 시 흑백으로 그립니다. 배터리가 없는 Mac에서는 기본값입니다.";
+"settings.battery.monochromeChargingAutomatic" = "자동";
+"settings.battery.monochromeChargingOn" = "흑백";
+"settings.battery.monochromeChargingOff" = "상태 색상";

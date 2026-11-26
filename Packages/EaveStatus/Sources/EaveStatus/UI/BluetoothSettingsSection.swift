@@ -73,38 +73,34 @@ struct BluetoothSettingsSection: View {
                 }
 
             }
-            Toggle(localization.string(.settingsBluetoothReplaceNetworkIcon), systemImage: "headphones", isOn: $store.replacesNetworkIconWithBluetoothAudio)
-                .help(localization.string(.settingsBluetoothReplaceNetworkIconDescription))
-            if store.replacesNetworkIconWithBluetoothAudio {
-                Picker(localization.string(.settingsBluetoothNetworkIconSourceGroup), selection: networkIconSourceBinding) {
-                    ForEach(sourceOptions) { option in
-                        Label(option.title ?? localization.string(.settingsBluetoothNetworkIconSourceAudio), systemImage: option.symbolName)
-                            .tag(option.source)
+            // #253: the Bluetooth glyph now lives in the centre-source picker
+            // (`.bluetoothDevice`); these rows configure what that source draws.
+            Picker(localization.string(.settingsBluetoothNetworkIconSourceGroup), selection: networkIconSourceBinding) {
+                ForEach(sourceOptions) { option in
+                    Label(option.title ?? localization.string(.settingsBluetoothNetworkIconSourceAudio), systemImage: option.symbolName)
+                        .tag(option.source)
+                }
+            }
+            .accessibilityIdentifier("bluetooth.networkIconSource")
+            if BluetoothNetworkIconSource.shouldShowAudioIconChoice(
+                replacingNetworkIcon: true, selectedSource: selectedOption.source
+            ) {
+                Picker(localization.string(.settingsBluetoothIconChoice), selection: Binding(
+                    get: { store.bluetoothAudioIconChoice }, set: { store.bluetoothAudioIconChoice = $0 }
+                )) {
+                    ForEach(IconPresentationResourceResolver.availableBluetoothAudioIconChoices) { choice in
+                        Label(choice.displayName(using: localization), systemImage: choice.symbolName ?? "arrow.clockwise")
+                            .tag(choice)
                     }
                 }
-                .accessibilityIdentifier("bluetooth.networkIconSource")
-                if BluetoothNetworkIconSource.shouldShowAudioIconChoice(
-                    replacingNetworkIcon: store.replacesNetworkIconWithBluetoothAudio, selectedSource: selectedOption.source
-                ) {
-                    Picker(localization.string(.settingsBluetoothIconChoice), selection: Binding(
-                        get: { store.bluetoothAudioIconChoice }, set: { store.bluetoothAudioIconChoice = $0 }
-                    )) {
-                        ForEach(IconPresentationResourceResolver.availableBluetoothAudioIconChoices) { choice in
-                            Label(choice.displayName(using: localization), systemImage: choice.symbolName ?? "arrow.clockwise")
-                                .tag(choice)
-                        }
-                    }
-                    .accessibilityIdentifier("bluetooth.audioIconChoice")
-                }
-                if !sourceOptionsOffersDevices {
-                    Text(localization.string(.settingsBluetoothNetworkIconSourceDevicesEmpty))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+                .accessibilityIdentifier("bluetooth.audioIconChoice")
+            }
+            if !sourceOptionsOffersDevices {
+                Text(localization.string(.settingsBluetoothNetworkIconSourceDevicesEmpty))
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Toggle(localization.string(.settingsBluetoothVolumeColor), systemImage: "headphones", isOn: $store.usesBluetoothAudioVolumeColor)
                 .help(localization.string(.settingsBluetoothVolumeColorDescription))
-            Toggle(localization.string(.settingsBluetoothNetworkErrorPriority), systemImage: "headphones", isOn: $store.prioritizesNetworkErrorsOverBluetoothAudio)
-                .help(localization.string(.settingsBluetoothNetworkErrorPriorityDescription))
             Toggle(localization.string(.settingsBluetoothBatteryLevels), systemImage: "battery.100", isOn: $store.showsBluetoothBatteryLevels)
                 .help(localization.string(.settingsBluetoothBatteryLevelsDescription))
         }

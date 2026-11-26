@@ -27,6 +27,19 @@ final class SettingsStore: ObservableObject {
     static let batteryCriticalThresholdDefaultsKey = "batteryCriticalThreshold"
     static let batteryFullThresholdDefaultsKey = "batteryFullThreshold"
     static let batterySymbolScaleDefaultsKey = "batterySymbolScale"
+    // #315: one top-gap marker per power state, replacing the legacy boolean
+    // trio. The legacy keys stay only as migration inputs.
+    static let batteryOnBatteryMarkerDefaultsKey = "batteryOnBatteryMarker"
+    static let batteryChargingMarkerDefaultsKey = "batteryChargingMarker"
+    static let batteryConnectedMarkerDefaultsKey = "batteryConnectedMarker"
+    static let batteryNoBatteryMarkerDefaultsKey = "batteryNoBatteryMarker"
+    // #309: nil = automatic (black/white on a battery-less Mac).
+    static let monochromeChargingRingDefaultsKey = "monochromeChargingRing"
+    // #188: per-role colour selections, persisted as parseable strings.
+    static let batteryStatusColorsChargingDefaultsKey = "batteryStatusColors.charging"
+    static let batteryStatusColorsLowPowerDefaultsKey = "batteryStatusColors.lowPower"
+    static let batteryStatusColorsHighPowerDefaultsKey = "batteryStatusColors.highPower"
+    static let batteryStatusColorsCriticalDefaultsKey = "batteryStatusColors.critical"
     static let showsWiFiIconForEthernetDefaultsKey = "showsWiFiIconForEthernet"
     static let showsWiFiIconForHotspotDefaultsKey = "showsWiFiIconForHotspot"
     static let showsWiFiIconForTemporaryConnectionDefaultsKey = "showsWiFiIconForTemporaryConnection"
@@ -39,6 +52,8 @@ final class SettingsStore: ObservableObject {
     /// to `.automatic`, so a downgrade or corrupted default never changes the
     /// shipped icon behaviour.
     static let connectionCenterSourceDefaultsKey = "connectionCenterSource"
+    static let prioritizesNetworkErrorsDefaultsKey = "prioritizesNetworkErrors"
+    // Migration-only: the pre-#253 per-source overrides folded into one switch.
     static let prioritizesNetworkErrorsOverInputSourceDefaultsKey = "prioritizesNetworkErrorsOverInputSource"
     static let replacesNetworkIconWithBluetoothAudioDefaultsKey = "replacesNetworkIconWithBluetoothAudio"
     static let usesBluetoothAudioVolumeColorDefaultsKey = "usesBluetoothAudioVolumeColor"
@@ -134,15 +149,98 @@ final class SettingsStore: ObservableObject {
         }
     }
 
-    @Published var showsBatteryPercentage: Bool {
-        didSet {
-            defaults.set(showsBatteryPercentage, forKey: Self.showsBatteryPercentageDefaultsKey)
+    /// Legacy-shaped accessor retained for older call sites. In the new model
+    /// it simply reports whether the on-battery state shows the percentage
+    /// (#315).
+    var showsBatteryPercentage: Bool {
+        get { batteryOnBatteryMarker == .percentage }
+        set { batteryOnBatteryMarker = newValue ? .percentage : .hidden }
+    }
+
+    /// Legacy-shaped accessor: whether charging draws the bolt (#315).
+    var showsChargingIndicator: Bool {
+        get { batteryChargingMarker == .bolt }
+        set {
+            batteryChargingMarker = newValue
+                ? .bolt
+                : (batteryOnBatteryMarker == .percentage ? .percentage : .hidden)
         }
     }
 
-    @Published var showsChargingIndicator: Bool {
+    /// #315: the top marker is stored per power state, replacing the old
+    /// "show percentage" + "show charging indicator" + "connected percentage"
+    /// trio. Each state can carry its own marker so the settings surface reads
+    /// as plain per-state choices.
+    @Published var batteryOnBatteryMarker: BatteryTopMarker {
         didSet {
-            defaults.set(showsChargingIndicator, forKey: Self.showsChargingIndicatorDefaultsKey)
+            defaults.set(
+                batteryOnBatteryMarker.rawValue,
+                forKey: Self.batteryOnBatteryMarkerDefaultsKey
+            )
+        }
+    }
+
+    @Published var batteryChargingMarker: BatteryTopMarker {
+        didSet {
+            defaults.set(
+                batteryChargingMarker.rawValue,
+                forKey: Self.batteryChargingMarkerDefaultsKey
+            )
+        }
+    }
+
+    @Published var batteryConnectedMarker: BatteryTopMarker {
+        didSet {
+            defaults.set(
+                batteryConnectedMarker.rawValue,
+                forKey: Self.batteryConnectedMarkerDefaultsKey
+            )
+        }
+    }
+
+    /// A battery-less Mac's decorative top marker (plug / bolt / nothing).
+    @Published var batteryNoBatteryMarker: BatteryTopMarker {
+        didSet {
+            defaults.set(
+                batteryNoBatteryMarker.rawValue,
+                forKey: Self.batteryNoBatteryMarkerDefaultsKey
+            )
+        }
+    }
+
+    /// nil = automatic: black/white on a battery-less Mac, the connected colour
+    /// when a battery is present. An explicit value fixes the user's choice
+    /// (#309).
+    @Published var monochromeChargingRing: Bool? {
+        didSet {
+            if let value = monochromeChargingRing {
+                defaults.set(value, forKey: Self.monochromeChargingRingDefaultsKey)
+            } else {
+                defaults.removeObject(forKey: Self.monochromeChargingRingDefaultsKey)
+            }
+        }
+    }
+
+    /// Per-role colour selections; `.system` keeps the semantic baseline (#188).
+    @Published var batteryStatusColors: BatteryStatusColors {
+        didSet {
+            guard batteryStatusColors != oldValue else { return }
+            defaults.set(
+                batteryStatusColors.charging.storageValue,
+                forKey: Self.batteryStatusColorsChargingDefaultsKey
+            )
+            defaults.set(
+                batteryStatusColors.lowPower.storageValue,
+                forKey: Self.batteryStatusColorsLowPowerDefaultsKey
+            )
+            defaults.set(
+                batteryStatusColors.highPower.storageValue,
+                forKey: Self.batteryStatusColorsHighPowerDefaultsKey
+            )
+            defaults.set(
+                batteryStatusColors.critical.storageValue,
+                forKey: Self.batteryStatusColorsCriticalDefaultsKey
+            )
         }
     }
 
@@ -173,13 +271,11 @@ final class SettingsStore: ObservableObject {
         testsChargingEffect = enabled
     }
 
-    @Published var showsPercentageWhenConnected: Bool {
-        didSet {
-            defaults.set(
-                showsPercentageWhenConnected,
-                forKey: Self.showsPercentageWhenConnectedDefaultsKey
-            )
-        }
+    /// Legacy-shaped accessor: whether the connected state shows the percentage
+    /// (#315).
+    var showsPercentageWhenConnected: Bool {
+        get { batteryConnectedMarker == .percentage }
+        set { batteryConnectedMarker = newValue ? .percentage : .plug }
     }
 
     @Published var usesBatteryStatusColors: Bool {
@@ -289,15 +385,6 @@ final class SettingsStore: ObservableObject {
         }
     }
 
-    @Published var showsBatteryPercentageInConnectionSlot: Bool {
-        didSet {
-            defaults.set(
-                showsBatteryPercentageInConnectionSlot,
-                forKey: Self.showsBatteryPercentageInConnectionSlotDefaultsKey
-            )
-        }
-    }
-
     @Published var connectionCenterSource: ConnectionCenterSource {
         didSet {
             defaults.set(
@@ -307,20 +394,13 @@ final class SettingsStore: ObservableObject {
         }
     }
 
-    @Published var prioritizesNetworkErrorsOverInputSource: Bool {
+    /// One outage switch for every centre source: a genuine network outage
+    /// overrides any selection that cannot be honest about it (#253).
+    @Published var prioritizesNetworkErrors: Bool {
         didSet {
             defaults.set(
-                prioritizesNetworkErrorsOverInputSource,
-                forKey: Self.prioritizesNetworkErrorsOverInputSourceDefaultsKey
-            )
-        }
-    }
-
-    @Published var replacesNetworkIconWithBluetoothAudio: Bool {
-        didSet {
-            defaults.set(
-                replacesNetworkIconWithBluetoothAudio,
-                forKey: Self.replacesNetworkIconWithBluetoothAudioDefaultsKey
+                prioritizesNetworkErrors,
+                forKey: Self.prioritizesNetworkErrorsDefaultsKey
             )
         }
     }
@@ -330,15 +410,6 @@ final class SettingsStore: ObservableObject {
             defaults.set(
                 usesBluetoothAudioVolumeColor,
                 forKey: Self.usesBluetoothAudioVolumeColorDefaultsKey
-            )
-        }
-    }
-
-    @Published var prioritizesNetworkErrorsOverBluetoothAudio: Bool {
-        didSet {
-            defaults.set(
-                prioritizesNetworkErrorsOverBluetoothAudio,
-                forKey: Self.prioritizesNetworkErrorsOverBluetoothAudioDefaultsKey
             )
         }
     }
@@ -925,16 +996,19 @@ final class SettingsStore: ObservableObject {
 
     var batteryIconOptions: BatteryIconOptions {
         BatteryIconOptions(
-            showsPercentage: showsBatteryPercentage,
-            showsChargingIndicator: showsChargingIndicator,
             showsChargingEffect: showsChargingEffect,
             showsChargingBoltHeartbeat: showsChargingBoltHeartbeat,
             usesStatusColors: usesBatteryStatusColors,
             criticalThreshold: Int(batteryCriticalThreshold.rounded()),
-            showsPercentageWhenConnected: showsPercentageWhenConnected,
             fullThreshold: Int(Self.clampedBatteryFullThreshold(batteryFullThreshold)),
             textScale: batterySymbolScale * BatteryIconOptions.defaultTextScale,
-            ringStrokeScale: ringStrokeStyle.scale
+            ringStrokeScale: ringStrokeStyle.scale,
+            batteryStatusColors: batteryStatusColors,
+            onBatteryMarker: batteryOnBatteryMarker,
+            chargingMarker: batteryChargingMarker,
+            connectedMarker: batteryConnectedMarker,
+            noBatteryMarker: batteryNoBatteryMarker,
+            monochromeCharging: monochromeChargingRing
         )
     }
 
@@ -944,18 +1018,15 @@ final class SettingsStore: ObservableObject {
             showsWiFiIconForHotspot: showsWiFiIconForHotspot,
             showsWiFiIconForTemporaryConnection: showsWiFiIconForTemporaryConnection,
             showsWiFiIconForInternetSharing: showsWiFiIconForInternetSharing,
-            showsBatteryPercentageInConnectionSlot: showsBatteryPercentageInConnectionSlot,
             centerSource: connectionCenterSource,
-            prioritizesNetworkErrorsOverInputSource: prioritizesNetworkErrorsOverInputSource,
+            prioritizesNetworkErrors: prioritizesNetworkErrors,
             wifiScale: wifiSymbolScale
         )
     }
 
     var bluetoothAudioIconOptions: BluetoothAudioIconOptions {
         BluetoothAudioIconOptions(
-            replacesNetworkIcon: replacesNetworkIconWithBluetoothAudio,
             usesVolumeColor: usesBluetoothAudioVolumeColor,
-            prioritizesNetworkErrors: prioritizesNetworkErrorsOverBluetoothAudio,
             symbolScale: bluetoothSymbolScale,
             networkIconSymbolOverride: bluetoothNetworkIconSymbolName,
             iconChoice: bluetoothAudioIconChoice
@@ -1058,17 +1129,73 @@ final class SettingsStore: ObservableObject {
         )
 
         self.iconSize = Self.clampedIconSize(storedIconSize ?? Self.defaultIconSize)
-        self.showsBatteryPercentage = defaults.object(forKey: Self.showsBatteryPercentageDefaultsKey) as? Bool ?? true
-        self.showsChargingIndicator = defaults.object(forKey: Self.showsChargingIndicatorDefaultsKey) as? Bool ?? true
+        // #315 migration: derive the per-state markers from the legacy boolean
+        // trio when no marker was stored yet, then persist them.
+        let legacyShowsPercentage = defaults.object(
+            forKey: Self.showsBatteryPercentageDefaultsKey
+        ) as? Bool ?? true
+        let legacyShowsCharging = defaults.object(
+            forKey: Self.showsChargingIndicatorDefaultsKey
+        ) as? Bool ?? true
+        let legacyShowsPercentageWhenConnected = defaults.object(
+            forKey: Self.showsPercentageWhenConnectedDefaultsKey
+        ) as? Bool ?? false
+        let legacyOnBattery: BatteryTopMarker = legacyShowsPercentage ? .percentage : .hidden
+        let onBatteryMarker = defaults.string(
+            forKey: Self.batteryOnBatteryMarkerDefaultsKey
+        ).flatMap(BatteryTopMarker.init(rawValue:)) ?? legacyOnBattery
+        let chargingMarker = defaults.string(
+            forKey: Self.batteryChargingMarkerDefaultsKey
+        ).flatMap(BatteryTopMarker.init(rawValue:))
+            ?? (legacyShowsCharging ? .bolt : legacyOnBattery)
+        let connectedMarker = defaults.string(
+            forKey: Self.batteryConnectedMarkerDefaultsKey
+        ).flatMap(BatteryTopMarker.init(rawValue:))
+            ?? (legacyShowsCharging
+                ? (legacyShowsPercentageWhenConnected && legacyShowsPercentage ? .percentage : .plug)
+                : legacyOnBattery)
+        let noBatteryMarker = defaults.string(
+            forKey: Self.batteryNoBatteryMarkerDefaultsKey
+        ).flatMap(BatteryTopMarker.init(rawValue:))
+            ?? (legacyShowsCharging ? .plug : .hidden)
+        self.batteryOnBatteryMarker = onBatteryMarker
+        self.batteryChargingMarker = chargingMarker
+        self.batteryConnectedMarker = connectedMarker
+        self.batteryNoBatteryMarker = noBatteryMarker
+        if defaults.string(forKey: Self.batteryOnBatteryMarkerDefaultsKey) == nil {
+            defaults.set(onBatteryMarker.rawValue, forKey: Self.batteryOnBatteryMarkerDefaultsKey)
+        }
+        if defaults.string(forKey: Self.batteryChargingMarkerDefaultsKey) == nil {
+            defaults.set(chargingMarker.rawValue, forKey: Self.batteryChargingMarkerDefaultsKey)
+        }
+        if defaults.string(forKey: Self.batteryConnectedMarkerDefaultsKey) == nil {
+            defaults.set(connectedMarker.rawValue, forKey: Self.batteryConnectedMarkerDefaultsKey)
+        }
+        if defaults.string(forKey: Self.batteryNoBatteryMarkerDefaultsKey) == nil {
+            defaults.set(noBatteryMarker.rawValue, forKey: Self.batteryNoBatteryMarkerDefaultsKey)
+        }
+        self.monochromeChargingRing =
+            defaults.object(forKey: Self.monochromeChargingRingDefaultsKey) as? Bool
+        self.batteryStatusColors = BatteryStatusColors(
+            charging: BatteryStatusColorSelection(
+                storageValue: defaults.string(forKey: Self.batteryStatusColorsChargingDefaultsKey) ?? "system"
+            ),
+            lowPower: BatteryStatusColorSelection(
+                storageValue: defaults.string(forKey: Self.batteryStatusColorsLowPowerDefaultsKey) ?? "system"
+            ),
+            highPower: BatteryStatusColorSelection(
+                storageValue: defaults.string(forKey: Self.batteryStatusColorsHighPowerDefaultsKey) ?? "system"
+            ),
+            critical: BatteryStatusColorSelection(
+                storageValue: defaults.string(forKey: Self.batteryStatusColorsCriticalDefaultsKey) ?? "system"
+            )
+        )
         self.showsChargingEffect = defaults.object(
             forKey: Self.showsChargingEffectDefaultsKey
         ) as? Bool ?? true
         self.showsChargingBoltHeartbeat = defaults.object(
             forKey: Self.showsChargingBoltHeartbeatDefaultsKey
         ) as? Bool ?? true
-        self.showsPercentageWhenConnected = defaults.object(
-            forKey: Self.showsPercentageWhenConnectedDefaultsKey
-        ) as? Bool ?? false
         self.usesBatteryStatusColors = defaults.object(forKey: Self.usesBatteryStatusColorsDefaultsKey) as? Bool ?? true
         self.batterySymbolScale = Self.clampedBatterySymbolScale(
             storedBatterySymbolScale ?? Self.defaultBatterySymbolScale
@@ -1094,26 +1221,49 @@ final class SettingsStore: ObservableObject {
         self.showsLocalIPAddress = defaults.object(
             forKey: Self.showsLocalIPAddressDefaultsKey
         ) as? Bool ?? false
-        self.showsBatteryPercentageInConnectionSlot = defaults.object(
+        // #253 migration: fold the legacy percentage-slot switch, the old
+        // "automatic" default and the Bluetooth replacement switch into one
+        // explicit centre source, then persist it.
+        let legacyPercentageInSlot = defaults.object(
             forKey: Self.showsBatteryPercentageInConnectionSlotDefaultsKey
         ) as? Bool ?? false
-        self.connectionCenterSource = defaults.string(
-            forKey: Self.connectionCenterSourceDefaultsKey
-        )
-        .flatMap(ConnectionCenterSource.init(rawValue:))
-            ?? .automatic
-        self.prioritizesNetworkErrorsOverInputSource = defaults.object(
-            forKey: Self.prioritizesNetworkErrorsOverInputSourceDefaultsKey
-        ) as? Bool ?? true
-        self.replacesNetworkIconWithBluetoothAudio = defaults.object(
+        let storedCenterSourceRaw = defaults.string(forKey: Self.connectionCenterSourceDefaultsKey)
+        let legacyReplacesNetworkIcon = defaults.object(
             forKey: Self.replacesNetworkIconWithBluetoothAudioDefaultsKey
         ) as? Bool ?? false
+        let centerSource: ConnectionCenterSource
+        if legacyPercentageInSlot {
+            centerSource = .batteryPercentage
+        } else if let stored = storedCenterSourceRaw.flatMap(ConnectionCenterSource.init(rawValue:)),
+                  storedCenterSourceRaw != "automatic" {
+            centerSource = stored
+        } else if legacyReplacesNetworkIcon {
+            centerSource = .bluetoothDevice
+        } else {
+            centerSource = .network
+        }
+        self.connectionCenterSource = centerSource
+        let legacyPriority: Bool = switch centerSource {
+        case .inputSource:
+            defaults.object(forKey: Self.prioritizesNetworkErrorsOverInputSourceDefaultsKey) as? Bool ?? true
+        case .bluetoothDevice:
+            defaults.object(forKey: Self.prioritizesNetworkErrorsOverBluetoothAudioDefaultsKey) as? Bool ?? true
+        default:
+            true
+        }
+        let unifiedPriority = defaults.object(
+            forKey: Self.prioritizesNetworkErrorsDefaultsKey
+        ) as? Bool ?? legacyPriority
+        self.prioritizesNetworkErrors = unifiedPriority
+        defaults.set(centerSource.rawValue, forKey: Self.connectionCenterSourceDefaultsKey)
+        defaults.set(unifiedPriority, forKey: Self.prioritizesNetworkErrorsDefaultsKey)
+        defaults.removeObject(forKey: Self.showsBatteryPercentageInConnectionSlotDefaultsKey)
+        defaults.removeObject(forKey: Self.prioritizesNetworkErrorsOverInputSourceDefaultsKey)
+        defaults.removeObject(forKey: Self.replacesNetworkIconWithBluetoothAudioDefaultsKey)
+        defaults.removeObject(forKey: Self.prioritizesNetworkErrorsOverBluetoothAudioDefaultsKey)
         self.usesBluetoothAudioVolumeColor = defaults.object(
             forKey: Self.usesBluetoothAudioVolumeColorDefaultsKey
         ) as? Bool ?? false
-        self.prioritizesNetworkErrorsOverBluetoothAudio = defaults.object(
-            forKey: Self.prioritizesNetworkErrorsOverBluetoothAudioDefaultsKey
-        ) as? Bool ?? true
         self.showsBluetoothBatteryLevels = defaults.object(
             forKey: Self.showsBluetoothBatteryLevelsDefaultsKey
         ) as? Bool ?? true

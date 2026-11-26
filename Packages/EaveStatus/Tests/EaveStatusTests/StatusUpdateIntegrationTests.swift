@@ -5,7 +5,10 @@ import XCTest
 
 @MainActor
 final class StatusUpdateIntegrationTests: XCTestCase {
-    func testFullThresholdPersistsAndChangesBothIconSurfacesWithoutChangingPercentage() throws {
+    func testFullThresholdPersistsAndChangesBothIconSurfacesWithoutChangingPercentage() async throws {
+        // The Dock renderer reads NSApp; other suites normally initialise it
+        // first, but this test must also pass in isolation.
+        _ = NSApplication.shared
         let suite = "EaveStatusTests.FullThreshold.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -29,15 +32,13 @@ final class StatusUpdateIntegrationTests: XCTestCase {
                                            applyIcon: { dockImages.append($0) })
         dock.setEnabled(true)
         defer { dock.stop() }
-        let before = try XCTUnwrap(StatusIconRenderer.image(scene: presentation.output.scene, size: 24, scale: 2))
         XCTAssertEqual(presentation.output.scene.outerRing?.segments.first?.progress, 0.8)
         settings.batteryFullThreshold = 80
         dock.flushPendingPresentationForTesting()
-        let after = try XCTUnwrap(StatusIconRenderer.image(scene: presentation.output.scene, size: 24, scale: 2))
-        XCTAssertEqual(presentation.output.scene.outerRing?.segments.first?.progress, 1)
-        XCTAssertEqual(dockImages.count, 2)
-        XCTAssertNotEqual(before.tiffRepresentation, after.tiffRepresentation)
-        XCTAssertNotEqual(dockImages[0].tiffRepresentation, dockImages[1].tiffRepresentation)
+        // Issue #318: on battery the charge limit is irrelevant — the ring keeps
+        // the real 100% scale, so neither surface repaints.
+        XCTAssertEqual(presentation.output.scene.outerRing?.segments.first?.progress, 0.8)
+        XCTAssertEqual(dockImages.count, 1)
         XCTAssertEqual(snapshot.battery.percentage, 80)
         if case let .text(text) = presentation.output.scene.outerRing?.accessory {
             XCTAssertEqual(text.text, "80")
@@ -45,6 +46,23 @@ final class StatusUpdateIntegrationTests: XCTestCase {
             XCTFail("The ring must retain its actual battery percentage")
         }
         XCTAssertEqual(SettingsStore(defaults: defaults).batteryFullThreshold, 80)
+
+        // On power the same threshold closes the ring at the chosen level and
+        // repaints both surfaces (#105). Snapshot updates are debounced
+        // (snapshotDebounceInterval), so the test waits for the scene to land.
+        snapshots.send(StatusSnapshot(
+            battery: BatteryStatus(rawPercentage: 80, isPresent: true, isCharging: true,
+                                   isLowPowerMode: false, isConnectedToPower: true),
+            wifi: WiFiStatus(state: .connected, rssi: -50), connection: .wifi, volume: .placeholder
+        ))
+        await waitForScene {
+            presentation.output.scene.outerRing?.segments.first?.progress == 1
+        }
+        dock.flushPendingPresentationForTesting()
+        XCTAssertEqual(presentation.output.scene.outerRing?.segments.first?.progress, 1)
+        XCTAssertEqual(dockImages.count, 2)
+        XCTAssertNotEqual(dockImages[0].tiffRepresentation, dockImages[1].tiffRepresentation)
+
         settings.batteryFullThreshold = .nan
         XCTAssertEqual(settings.batteryFullThreshold, 100)
         settings.batteryFullThreshold = 0
@@ -54,7 +72,7 @@ final class StatusUpdateIntegrationTests: XCTestCase {
     func testInputSourceUpdatesTheSharedSceneAndDockImmediately() throws {
         let sources = CurrentValueSubject<InputSourceDescriptor?, Never>(nil)
         let config = IconPresentationConfiguration(battery: .standard,
-            connection: ConnectionIconOptions(centerSource: .inputSource, prioritizesNetworkErrorsOverInputSource: false),
+            connection: ConnectionIconOptions(centerSource: .inputSource, prioritizesNetworkErrors: false),
             volume: .standard, bluetooth: .standard)
         let preferences = IconPresentationSettings(configuration: config, menuBarSize: 24, testsChargingEffect: false)
         let presentation = IconPresentationViewModel(snapshot: .placeholder, settings: preferences,
@@ -96,5 +114,18 @@ final class StatusUpdateIntegrationTests: XCTestCase {
                        "x-apple.systempreferences:com.apple.Sharing-Settings.extension")
         XCTAssertEqual(StatusBarController.keyboardSettingsURLs.first?.absoluteString,
                        "x-apple.systempreferences:com.apple.Keyboard-Settings.extension")
+    }
+
+    /// Snapshot updates pass through a debounce; wait until the scene reflects
+    /// them instead of asserting on the pre-debounce output.
+    private func waitForScene(
+        timeout: TimeInterval = 2,
+        _ predicate: @escaping () -> Bool
+    ) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if predicate() { return }
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
     }
 }

@@ -468,3 +468,24 @@
 "settings.moveUp" = "上移";
 "settings.moveDown" = "下移";
 "battery.lowPowerMode.signedBuildRequired" = "此功能需要使用 Eave 團隊憑證簽署的版本及系統背景執行授權。";
+
+/* Ported icon features (#253 #309 #315) */
+"settings.network.centerSource.network" = "網路圖示";
+"settings.network.centerSource.bluetoothDevice" = "藍牙裝置";
+"settings.network.centerSource.batteryPercentage" = "電量百分比";
+"settings.network.centerSource.chargingStatus" = "充電狀態";
+"settings.network.centerSource.chargingStatus.description" = "選擇此模式時，頂部圓弧改為顯示電量百分比，避免圖示重複繪製。";
+"settings.battery.topMarkerGroup" = "頂部指示";
+"settings.battery.topMarker.onBattery" = "使用電池時";
+"settings.battery.topMarker.charging" = "充電時";
+"settings.battery.topMarker.connected" = "已接上電源";
+"settings.battery.topMarker.noBattery" = "無電池 Mac";
+"settings.battery.topMarker.percentage" = "電量百分比";
+"settings.battery.topMarker.bolt" = "閃電";
+"settings.battery.topMarker.plug" = "電源插頭";
+"settings.battery.topMarker.hidden" = "不顯示";
+"settings.battery.monochromeCharging" = "充電時使用黑白";
+"settings.battery.monochromeChargingDescription" = "充電 / 連接電源時以純黑白繪製。沒有電池的 Mac 預設開啟。";
+"settings.battery.monochromeChargingAutomatic" = "自動";
+"settings.battery.monochromeChargingOn" = "黑白";
+"settings.battery.monochromeChargingOff" = "狀態顏色";

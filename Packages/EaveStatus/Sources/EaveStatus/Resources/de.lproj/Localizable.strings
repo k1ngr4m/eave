@@ -468,3 +468,24 @@
 "settings.moveUp" = "Move up";
 "settings.moveDown" = "Move down";
 "battery.lowPowerMode.signedBuildRequired" = "Requires a build signed by the Eave team and approval to run in the background.";
+
+/* Ported icon features (#253 #309 #315) */
+"settings.network.centerSource.network" = "Netzwerk-Symbol";
+"settings.network.centerSource.bluetoothDevice" = "Bluetooth-Gerät";
+"settings.network.centerSource.batteryPercentage" = "Batterieprozent";
+"settings.network.centerSource.chargingStatus" = "Ladestatus";
+"settings.network.centerSource.chargingStatus.description" = "In diesem Modus zeigt der obere Bogen den Ladestand, damit das Symbol nicht doppelt gezeichnet wird.";
+"settings.battery.topMarkerGroup" = "Obere Anzeige";
+"settings.battery.topMarker.onBattery" = "Im Akkubetrieb";
+"settings.battery.topMarker.charging" = "Beim Laden";
+"settings.battery.topMarker.connected" = "Netzteil angeschlossen";
+"settings.battery.topMarker.noBattery" = "Mac ohne Akku";
+"settings.battery.topMarker.percentage" = "Prozent";
+"settings.battery.topMarker.bolt" = "Blitz";
+"settings.battery.topMarker.plug" = "Netzstecker";
+"settings.battery.topMarker.hidden" = "Nichts";
+"settings.battery.monochromeCharging" = "Schwarz-weiß beim Laden";
+"settings.battery.monochromeChargingDescription" = "Zeichnet Lade- und Netzstatus in reinem Schwarz oder Weiß. Auf einem Mac ohne Akku standardmäßig aktiv.";
+"settings.battery.monochromeChargingAutomatic" = "Automatisch";
+"settings.battery.monochromeChargingOn" = "Schwarz-weiß";
+"settings.battery.monochromeChargingOff" = "Statusfarben";

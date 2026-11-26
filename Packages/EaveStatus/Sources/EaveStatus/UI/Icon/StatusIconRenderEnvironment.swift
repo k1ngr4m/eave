@@ -5,4 +5,11 @@ struct StatusIconRenderEnvironment {
     let scale: CGFloat
     let foreground: CGColor
     let criticalColor: CGColor
+    /// The appearance-resolved semantic colours (#188). The scene's own
+    /// selections apply on top inside `draw`.
+    var statusPalette: BatteryStatusColorPalette? = nil
+    /// >1 renders onto a larger grid then resamples once to the target pixel
+    /// size. Used by the menu-bar path so the SF Symbol does not snap its ink to
+    /// the final small pixel grid differently per icon size (#30 residual).
+    var supersample: Int = 1
 }

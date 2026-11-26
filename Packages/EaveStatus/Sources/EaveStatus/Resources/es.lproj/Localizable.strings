@@ -468,3 +468,24 @@
 "settings.moveUp" = "Move up";
 "settings.moveDown" = "Move down";
 "battery.lowPowerMode.signedBuildRequired" = "Requires a build signed by the Eave team and approval to run in the background.";
+
+/* Ported icon features (#253 #309 #315) */
+"settings.network.centerSource.network" = "Icono de red";
+"settings.network.centerSource.bluetoothDevice" = "Dispositivo Bluetooth";
+"settings.network.centerSource.batteryPercentage" = "Porcentaje de batería";
+"settings.network.centerSource.chargingStatus" = "Estado de carga";
+"settings.network.centerSource.chargingStatus.description" = "En este modo, el arco superior muestra el nivel para no dibujar el icono dos veces.";
+"settings.battery.topMarkerGroup" = "Indicador superior";
+"settings.battery.topMarker.onBattery" = "Con batería";
+"settings.battery.topMarker.charging" = "Al cargar";
+"settings.battery.topMarker.connected" = "Conectado a la corriente";
+"settings.battery.topMarker.noBattery" = "Mac sin batería";
+"settings.battery.topMarker.percentage" = "Porcentaje";
+"settings.battery.topMarker.bolt" = "Rayo";
+"settings.battery.topMarker.plug" = "Enchufe";
+"settings.battery.topMarker.hidden" = "Nada";
+"settings.battery.monochromeCharging" = "Blanco y negro al cargar";
+"settings.battery.monochromeChargingDescription" = "Dibuja la carga y la conexión en negro o blanco puro. En un Mac sin batería está activado por defecto.";
+"settings.battery.monochromeChargingAutomatic" = "Automático";
+"settings.battery.monochromeChargingOn" = "Blanco y negro";
+"settings.battery.monochromeChargingOff" = "Colores de estado";
