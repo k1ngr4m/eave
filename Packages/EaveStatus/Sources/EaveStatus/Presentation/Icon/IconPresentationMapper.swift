@@ -17,20 +17,95 @@ enum IconPresentationMapper {
         let closesRing = chargingStatusCenter
             && !battery.isCharging
             && !battery.isConnectedToPower
-        return IconSceneState(
-            outerRing: batteryState(
+        // The battery's status colour also drives the hardware ring's battery
+        // arc and the bottom battery indicator, so every surface agrees on it.
+        let batteryColor = Self.batteryColorRole(
+            battery, isHighPowerMode: inputs.isHighPowerMode, options: configuration.battery
+        ).color
+        // The AirPods ring draws while a reading exists. The ring it falls back
+        // to without one is the user's choice; a missing reading never blanks
+        // the icon.
+        let airPodsRing = configuration.outerRingContent == .airPodsBattery
+            ? AirPodsRingMapper.resolve(
+                snapshot: inputs.airPodsBattery,
+                behavior: configuration.airPodsRing.usesDualLayout ? .dual : .single,
+                now: inputs.now,
+                // The ring is the AirPods' while they are selected: a reading
+                // past its freshness window stays up rather than flickering to
+                // the fallback, and disconnecting removes the device instead.
+                isHeld: true,
+                showsTopSymbol: configuration.airPodsRing.showsTopSymbol,
+                topSymbolScale: configuration.battery.textScale,
+                leftColor: configuration.airPodsRing.leftColor,
+                rightColor: configuration.airPodsRing.rightColor,
+                singleColor: configuration.airPodsRing.singleColor
+            )
+            : nil
+        let outerRing: OuterRingState
+        if let airPodsRing {
+            outerRing = airPodsRing
+        } else if let hardwareRing = configuration.shownHardwareRingConfiguration {
+            outerRing = HardwareRingMapper.resolve(
+                snapshot: inputs.hardwareMetrics,
+                configuration: hardwareRing,
+                levels: inputs.hardwareRingLevels,
+                metricColors: configuration.hardwareMetricColors,
+                speedCapsMbps: configuration.hardwareSpeedCapsMbps,
+                auxiliarySamples: HardwareRingMapper.auxiliarySamples(from: inputs.snapshot, now: inputs.now),
+                battery: battery,
+                batteryOptions: configuration.battery,
+                batteryArcColor: batteryColor,
+                now: inputs.now
+            )
+        } else {
+            outerRing = batteryState(
                 battery,
                 isHighPowerMode: inputs.isHighPowerMode,
                 options: configuration.battery,
                 closesRing: closesRing,
                 chargingStatusCenter: chargingStatusCenter
-            ),
+            )
+        }
+        return IconSceneState(
+            outerRing: outerRing,
             center: centerState(inputs: inputs, configuration: configuration),
-            footer: footerState(inputs.snapshot.volume, options: configuration.volume,
-                                bluetoothOptions: configuration.bluetooth),
+            footer: footerState(inputs: inputs, configuration: configuration,
+                                batteryColor: batteryColor),
             statusColors: configuration.battery.usesStatusColors
                 ? configuration.battery.batteryStatusColors : .standard
         )
+    }
+
+    /// The battery's status role and the ring colour that goes with it, as the
+    /// battery ring, the hardware ring's battery arc and the bottom battery
+    /// indicator draw it.
+    static func batteryColorRole(
+        _ battery: BatteryStatus,
+        isHighPowerMode: Bool,
+        options: BatteryIconOptions
+    ) -> (role: BatteryColorRole, color: IconColorRole) {
+        // nil means automatic: a battery-less Mac defaults to black/white, a
+        // present battery keeps the status colours (#309).
+        let monochromeCharging = options.monochromeCharging ?? !battery.isPresent
+        let role = options.usesStatusColors
+            ? StatusMappings.batteryColorRole(
+                battery,
+                criticalThreshold: options.criticalThreshold,
+                isHighPowerMode: isHighPowerMode,
+                treatAsConnected: !battery.isPresent,
+                monochromeCharging: monochromeCharging
+            )
+            : .foreground
+        let color: IconColorRole = switch role {
+        case .discharging: .discharging
+        case .foreground: .primary
+        case .critical: .critical
+        case .lowPower: .lowPower
+        case .highPower: .highPower
+        case .charging: .powered
+        case .connected: .connected
+        }
+        return (role, color)
     }
 
     private static func batteryState(
@@ -47,25 +122,9 @@ enum IconPresentationMapper {
         // their precedence. The top gap may carry the chosen decorative bolt or
         // plug marker (see `batteryGapContent`).
         let isPresent = battery.isPresent
-        // nil means automatic: a battery-less Mac defaults to black/white, a
-        // present battery keeps the status colours (#309).
-        let monochromeCharging = options.monochromeCharging ?? !isPresent
-        let role = options.usesStatusColors
-            ? StatusMappings.batteryColorRole(
-                battery,
-                criticalThreshold: options.criticalThreshold,
-                isHighPowerMode: isHighPowerMode,
-                treatAsConnected: !isPresent,
-                monochromeCharging: monochromeCharging
-            )
-            : .foreground
-        let color: IconColorRole = switch role {
-        case .foreground: .primary
-        case .critical: .critical
-        case .lowPower: .lowPower
-        case .highPower: .highPower
-        case .charging: .powered
-        }
+        let (role, color) = Self.batteryColorRole(
+            battery, isHighPowerMode: isHighPowerMode, options: options
+        )
 
         let naturalGapContent = StatusMappings.batteryGapContent(battery, options: options)
         let gapContent: BatteryGapContent
@@ -140,7 +199,8 @@ enum IconPresentationMapper {
             gap: gap,
             accessory: accessory,
             effect: effect,
-            strokeScale: options.ringStrokeScale
+            strokeScale: options.ringStrokeScale,
+            gapProgressMode: options.splitGapProgress ? .split : .absorbed
         )
     }
 
@@ -311,7 +371,52 @@ enum IconPresentationMapper {
         ))
     }
 
+    /// The bottom indicator, by source. The source decides which quantity fills
+    /// the four dots / arc; `VolumeIconOptions.displayStyle` only decides how it
+    /// is drawn, so the stored style keeps its meaning across upgrades.
     private static func footerState(
+        inputs: IconPresentationInputs,
+        configuration: IconPresentationConfiguration,
+        batteryColor: IconColorRole
+    ) -> FooterState? {
+        let options = configuration.volume
+        switch configuration.bottomIndicatorSource {
+        case .hidden:
+            return nil
+        case .volume:
+            return volumeFooter(inputs.snapshot.volume, options: options,
+                                bluetoothOptions: configuration.bluetooth)
+        case .wifi:
+            guard let bars = wifiFooterBars(inputs.snapshot.wifi) else { return nil }
+            return progressFooter(dotSteps: wifiDotSteps(bars: bars),
+                                  arcProgress: Double(bars) / 3.0,
+                                  color: .primary, options: options)
+        case .battery:
+            let battery = inputs.snapshot.battery
+            guard battery.isPresent else { return nil }
+            let progress = Double(battery.percentage) / 100.0
+            // The bottom battery reuses the top ring's status colour, so both
+            // surfaces always agree on the battery's colour.
+            return progressFooter(
+                dotSteps: StatusMappings.volumeSteps(scalar: progress, isMuted: false) ?? 0,
+                arcProgress: progress, color: batteryColor, options: options
+            )
+        case .metric:
+            return HardwareRingMapper.footerState(
+                metric: configuration.bottomIndicatorMetric,
+                snapshot: inputs.hardwareMetrics,
+                configuration: configuration.hardwareRing,
+                levels: inputs.hardwareRingLevels,
+                metricColors: configuration.hardwareMetricColors,
+                speedCapsMbps: configuration.hardwareSpeedCapsMbps,
+                now: inputs.now,
+                style: options.displayStyle,
+                strokeScale: options.ringStrokeScale
+            )
+        }
+    }
+
+    private static func volumeFooter(
         _ volume: VolumeStatus,
         options: VolumeIconOptions,
         bluetoothOptions: BluetoothAudioIconOptions
@@ -329,6 +434,51 @@ enum IconPresentationMapper {
             let effectiveProgress = volume.isMuted ? 0 : (finiteScalar ?? 0)
             let color: IconColorRole = mayUseBluetoothColor && effectiveProgress > 0 ? .bluetooth : .primary
             return .arc(ArcState(progress: effectiveProgress, color: color,
+                                 strokeScale: options.ringStrokeScale))
+        }
+    }
+
+    /// Wi-Fi bar count (0...3) for the bottom indicator, reusing the icon's
+    /// existing signal-level mapping.
+    ///
+    /// Returns `nil` when there is no usable reading — off, not associated,
+    /// unavailable, or an associated interface whose RSSI is missing or
+    /// invalid. `nil` hides the footer instead of drawing a misleading empty
+    /// ("no signal") bar; a valid but very weak reading still returns 0 and is
+    /// drawn as no active dots.
+    private static func wifiFooterBars(_ wifi: WiFiStatus) -> Int? {
+        switch wifi.state {
+        case .connected, .noInternet, .hotspot, .temporary, .shared:
+            guard let rssi = wifi.rssi, rssi < 0 else { return nil }
+            return StatusMappings.wifiBars(rssi: rssi)
+        case .notAssociated, .off, .unavailable:
+            return nil
+        }
+    }
+
+    /// Maps the icon's 3-bar Wi-Fi scale onto the four-dot footer so a full
+    /// (3-bar) reading fills all four dots instead of leaving one permanently
+    /// empty. The arc keeps the natural 0–3 progress; only the discrete dots
+    /// need the 3→4 spread.
+    private static func wifiDotSteps(bars: Int) -> Int {
+        let clamped = min(3, max(0, bars))
+        return Int((Double(clamped) / 3.0 * 4.0).rounded())
+    }
+
+    /// Shared dot/arc construction for the Wi-Fi and battery sources, which
+    /// have no per-device colour of their own.
+    private static func progressFooter(
+        dotSteps: Int,
+        arcProgress: Double,
+        color: IconColorRole,
+        options: VolumeIconOptions
+    ) -> FooterState {
+        switch options.displayStyle {
+        case .dots:
+            return .dots(DotsState(count: 4, activeCount: dotSteps, color: color,
+                                   strokeScale: options.ringStrokeScale))
+        case .arc:
+            return .arc(ArcState(progress: arcProgress, color: color,
                                  strokeScale: options.ringStrokeScale))
         }
     }

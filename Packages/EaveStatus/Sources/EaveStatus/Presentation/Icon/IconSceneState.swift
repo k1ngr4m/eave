@@ -48,7 +48,8 @@ extension IconSceneState {
 
     /// `true` when the scene draws with the appearance's own label colour alone:
     /// every role is `.primary` or `.inactive`, and no chroma status colour
-    /// (`critical`, `lowPower`, `powered`, `bluetooth`) is present.
+    /// (`critical`, `lowPower`, `powered`, `bluetooth`) is present. A `discharging`
+    /// role still on the system default is monochrome too (#357).
     ///
     /// The menu bar uses this to hand such a scene to the system as a template
     /// image, which the system re-tints per Space in real time. A scene with any
@@ -76,22 +77,49 @@ extension IconSceneState {
             // role alone would be the label colour. The percentage indicator is
             // not animated, so it stays with the template and keeps re-tinting.
             let hasEffect = ring.effect != nil
-            if hasEffect || Self.isChromatic(ring.segments.first?.color) {
+            if hasEffect || isChromatic(ring.segments.first?.color) {
                 regions.insert(.ringFill)
             }
             if hasEffect { regions.insert(.ringEffect) }
-            if ring.effect?.pulsesAccessory == true || Self.isChromatic(ring.accessory?.colorRole) {
+            if ring.effect?.pulsesAccessory == true || isChromatic(ring.accessory?.colorRole) {
                 regions.insert(.ringAccessory)
             }
         }
-        if Self.isChromatic(center?.colorRole) { regions.insert(.center) }
-        if Self.isChromatic(footer?.colorRole) { regions.insert(.footerFill) }
+        if isChromatic(center?.colorRole) { regions.insert(.center) }
+        if isChromatic(footer?.colorRole) { regions.insert(.footerFill) }
         return regions.intersection(IconSceneRegion.all)
     }
 
-    private static func isChromatic(_ role: IconColorRole?) -> Bool {
+    private func isChromatic(_ role: IconColorRole?) -> Bool {
         guard let role else { return false }
-        return role != .primary && role != .inactive
+        if role == .primary || role == .inactive { return false }
+        // A discharging ring whose colour is still the system label colour
+        // stays monochrome, so the menu bar can keep handing it to the system
+        // as a template image. Only a real override makes it chromatic.
+        if role == .discharging { return !statusColors.discharging.isSystem }
+        return true
+    }
+
+    /// The same scene with the charging effect removed. The shared scene
+    /// carries the effect whenever either surface can animate it; each renderer
+    /// strips it for a surface whose charging effect is switched off.
+    func withChargingEffectEnabled(_ enabled: Bool) -> IconSceneState {
+        guard !enabled, let ring = outerRing, ring.effect != nil else { return self }
+        return IconSceneState(
+            outerRing: OuterRingState(
+                segments: ring.segments,
+                gap: ring.gap,
+                accessory: ring.accessory,
+                effect: nil,
+                strokeScale: ring.strokeScale,
+                gapProgressMode: ring.gapProgressMode,
+                layout: ring.layout,
+                isPartial: ring.isPartial
+            ),
+            center: center,
+            footer: footer,
+            statusColors: statusColors
+        )
     }
 }
 

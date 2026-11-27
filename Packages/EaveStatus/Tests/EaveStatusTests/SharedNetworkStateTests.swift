@@ -86,8 +86,10 @@ private final class SharedWiFiAccess: WiFiNameAuthorizing {
 }
 
 private final class SharedWiFiEvents: WiFiEventMonitoring {
-    func start(delegate: any CWEventDelegate, events: [CWEventType]) {}
-    func restart(delegate: any CWEventDelegate, events: [CWEventType]) {}
+    func prepareForRestart() {}
+    func start(receiver: any WiFiEventReceiving, generation: UInt64, events: [CWEventType]) {}
+    func restart(receiver: any WiFiEventReceiving, generation: UInt64, events: [CWEventType],
+                 recreateClient: Bool) {}
     func stop() {}
 }
 

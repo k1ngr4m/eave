@@ -39,34 +39,93 @@ struct BluetoothBatteryLevel: Equatable, Sendable {
     let right: Int?
     let caseLevel: Int?
 
+    /// Each channel's explicit charging state, or `nil` when unknown. The primary
+    /// report never supplies this; the accessory power sources add it after the
+    /// level is published, and the four fields are merged independently so one
+    /// bud's state is never inferred from another's.
+    var mainIsCharging: Bool? = nil
+    var leftIsCharging: Bool? = nil
+    var rightIsCharging: Bool? = nil
+    var caseIsCharging: Bool? = nil
+
     /// The level as the pieces a row draws, or `nil` when the report carries no
     /// channel for this device at all.
     ///
     /// The charging case is a glyph rather than the word "Case"; the percentage
-    /// beside it stays text, because the word was the part with no room.
+    /// beside it stays text, because the word was the part with no room. A channel
+    /// that is charging draws a bolt between its label and its percentage. A
+    /// channel with no level is not drawn at all, so a charging flag never becomes
+    /// an empty bolt with no charge to point at.
     var segments: [BluetoothBatterySegment]? {
-        var pieces: [BluetoothBatterySegment] = []
-        func append(_ piece: BluetoothBatterySegment) {
-            if !pieces.isEmpty {
-                pieces.append(.text(Self.separator))
-            }
-            pieces.append(piece)
-        }
-
+        var channels: [[BluetoothBatterySegment]] = []
         if let main {
-            append(.text("\(main)%"))
+            channels.append(Self.channel(prefix: nil, value: main, isCharging: mainIsCharging))
         }
         if let left {
-            append(.text("L \(left)%"))
+            channels.append(Self.channel(prefix: "L ", value: left, isCharging: leftIsCharging))
         }
         if let right {
-            append(.text("R \(right)%"))
+            channels.append(Self.channel(prefix: "R ", value: right, isCharging: rightIsCharging))
         }
         if let caseLevel {
-            append(.symbol(name: Self.caseSymbolName, label: Self.caseTextLabel))
-            pieces.append(.text(" \(caseLevel)%"))
+            channels.append(Self.caseChannel(value: caseLevel, isCharging: caseIsCharging))
         }
-        return pieces.isEmpty ? nil : pieces
+        guard !channels.isEmpty else { return nil }
+        var pieces: [BluetoothBatterySegment] = []
+        for (index, channel) in channels.enumerated() {
+            if index > 0 { pieces.append(.text(Self.separator)) }
+            pieces.append(contentsOf: channel)
+        }
+        return pieces
+    }
+
+    /// Whether any channel that is actually drawn is charging. The drawn text
+    /// hides its glyph from accessibility, so the row asks this to add the
+    /// localized word a screen reader otherwise misses.
+    var hasVisibleCharging: Bool {
+        (main != nil && mainIsCharging == true)
+            || (left != nil && leftIsCharging == true)
+            || (right != nil && rightIsCharging == true)
+            || (caseLevel != nil && caseIsCharging == true)
+    }
+
+    /// One labelled channel's pieces: optional "L "/"R " prefix, a bolt when it is
+    /// charging, then the percentage. The bolt's text label is empty on purpose —
+    /// it is decoration, and the spelling a text surface needs is added once for
+    /// the whole row by `hasVisibleCharging`, in the localized UI layer.
+    private static func channel(
+        prefix: String?,
+        value: Int,
+        isCharging: Bool?
+    ) -> [BluetoothBatterySegment] {
+        // Not charging (or unknown) keeps the original single text piece, so the
+        // existing wording and its pinned segments do not change.
+        guard isCharging == true else {
+            return [.text("\(prefix ?? "")\(value)%")]
+        }
+        var pieces: [BluetoothBatterySegment] = []
+        if let prefix { pieces.append(.text(prefix)) }
+        pieces.append(.symbol(name: chargingSymbolName, label: ""))
+        pieces.append(.text("\(value)%"))
+        return pieces
+    }
+
+    /// The charging-case channel: its glyph stands in for the word "Case", the
+    /// bolt follows a space when charging, then the percentage — so the bolt sits
+    /// right against the number exactly as it does for L/R, and the case glyph
+    /// stays the label rather than being glued to the bolt.
+    private static func caseChannel(value: Int, isCharging: Bool?) -> [BluetoothBatterySegment] {
+        var pieces: [BluetoothBatterySegment] = [
+            .symbol(name: caseSymbolName, label: caseTextLabel)
+        ]
+        guard isCharging == true else {
+            pieces.append(.text(" \(value)%"))
+            return pieces
+        }
+        pieces.append(.text(" "))
+        pieces.append(.symbol(name: chargingSymbolName, label: ""))
+        pieces.append(.text("\(value)%"))
+        return pieces
     }
 
     /// The same level as one sentence, glyphs spelled out by their labels. This
@@ -85,11 +144,33 @@ struct BluetoothBatteryLevel: Equatable, Sendable {
     /// the floor.
     static let caseSymbolName = "airpods.chargingcase"
 
+    /// The charging mark, drawn beside a channel that reports charging. A battery
+    /// with a bolt inside states "charging" plainly; it ships with every macOS the
+    /// app supports, so it needs no availability gate.
+    static let chargingSymbolName = "battery.100.bolt"
+
     /// What the text-only rendering says where the row draws the glyph.
     static let caseTextLabel = "Case"
 
     /// Between two channels of one device.
     private static let separator = " · "
+}
+
+extension BluetoothBatteryLevel {
+    /// This level with the charging fields the accessory source supplies, filling
+    /// only channels that already carry a level here and whose state is still
+    /// unknown. The percentages are never touched: this can add a bolt, never a
+    /// number, and a channel with no level is not given a state the row cannot
+    /// draw anyway.
+    func fillingCharging(from supplement: BluetoothBatteryLevel?) -> BluetoothBatteryLevel {
+        guard let supplement else { return self }
+        var result = self
+        if main != nil, mainIsCharging == nil { result.mainIsCharging = supplement.mainIsCharging }
+        if left != nil, leftIsCharging == nil { result.leftIsCharging = supplement.leftIsCharging }
+        if right != nil, rightIsCharging == nil { result.rightIsCharging = supplement.rightIsCharging }
+        if caseLevel != nil, caseIsCharging == nil { result.caseIsCharging = supplement.caseIsCharging }
+        return result
+    }
 }
 
 protocol BluetoothBatteryReading: AnyObject {
@@ -112,44 +193,37 @@ enum BluetoothBatteryReader {
         }
 
         var levels: [String: BluetoothBatteryLevel] = [:]
-        // The addresses already carried, so one device reports one level.
-        //
-        // The collections are read connected-first, which makes a report that
-        // lists one address in both — the shape a connect or a disconnect caught
-        // mid-flight produces — keep the connected reading. Without this the
-        // stale `device_not_connected` entry, read second, overwrote the live
-        // one, so a row showing the current level silently fell back to the last
-        // value macOS wrote down.
+        // Disconnected profiler entries retain historical percentages without a
+        // measurement timestamp. Only connected entries can supply live levels;
+        // deduplicate their normalized addresses across all controller sections.
         var carriedAddresses: Set<String> = []
         for section in sections {
-            for collectionKey in ["device_connected", "device_not_connected"] {
-                guard let devices = section[collectionKey] as? [[String: Any]] else { continue }
-                for entry in devices {
-                    for value in entry.values {
-                        guard let properties = value as? [String: Any],
-                              let address = properties["device_address"] as? String,
-                              !address.isEmpty else {
-                            continue
-                        }
-                        let main = percentage(properties["device_batteryLevelMain"])
-                            ?? percentage(properties["device_batteryLevel"])
-                        let level = BluetoothBatteryLevel(
-                            deviceAddress: address,
-                            main: main,
-                            left: percentage(properties["device_batteryLevelLeft"]),
-                            right: percentage(properties["device_batteryLevelRight"]),
-                            caseLevel: percentage(properties["device_batteryLevelCase"])
-                        )
-                        guard level.summary != nil else { continue }
-                        let key = normalizedAddress(address)
-                        // An address the normalizer cannot reduce names no
-                        // device, so two of them are not necessarily the same
-                        // one and both stay.
-                        if !key.isEmpty {
-                            guard carriedAddresses.insert(key).inserted else { continue }
-                        }
-                        levels[key] = level
+            guard let devices = section["device_connected"] as? [[String: Any]] else { continue }
+            for entry in devices {
+                for value in entry.values {
+                    guard let properties = value as? [String: Any],
+                          let address = properties["device_address"] as? String,
+                          !address.isEmpty else {
+                        continue
                     }
+                    let main = percentage(properties["device_batteryLevelMain"])
+                        ?? percentage(properties["device_batteryLevel"])
+                    let level = BluetoothBatteryLevel(
+                        deviceAddress: address,
+                        main: main,
+                        left: percentage(properties["device_batteryLevelLeft"]),
+                        right: percentage(properties["device_batteryLevelRight"]),
+                        caseLevel: percentage(properties["device_batteryLevelCase"])
+                    )
+                    guard level.summary != nil else { continue }
+                    let key = normalizedAddress(address)
+                    // An address the normalizer cannot reduce names no
+                    // device, so two of them are not necessarily the same
+                    // one and both stay.
+                    if !key.isEmpty {
+                        guard carriedAddresses.insert(key).inserted else { continue }
+                    }
+                    levels[key] = level
                 }
             }
         }
@@ -205,11 +279,12 @@ final class SystemProfilerBluetoothBatteryWorker: @unchecked Sendable, Bluetooth
                 // the device worker stored in the meantime.
                 data = cached
             } else {
+                let cacheEpoch = self.reportCache.currentEpoch
                 data = self.outputProvider()
                 if let fetched = data {
                     // This read genuinely fetched, so it may seed the cache for
                     // a read that happens moments later.
-                    self.reportCache.store(fetched)
+                    self.reportCache.store(fetched, ifCurrent: cacheEpoch)
                 }
             }
             guard let data else {
@@ -221,22 +296,9 @@ final class SystemProfilerBluetoothBatteryWorker: @unchecked Sendable, Bluetooth
         }
     }
 
+    /// The battery and device readers want the same report; share the bounded
+    /// read so there is one deadline and one place that reaps the child.
     static func readSystemProfilerOutput() -> Data? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/sbin/system_profiler")
-        process.arguments = ["-json", "SPBluetoothDataType"]
-
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-
-        do {
-            try process.run()
-            let data = output.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            return process.terminationStatus == 0 ? data : nil
-        } catch {
-            return nil
-        }
+        SystemProfilerBluetoothPairedDeviceWorker.readSystemProfilerOutput()
     }
 }

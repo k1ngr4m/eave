@@ -104,7 +104,11 @@ final class StatusUpdateIntegrationTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let localization = Localization(defaults: defaults, preferredLanguages: ["en"])
         for connection in [NetworkConnection.wifi, .ethernet] {
-            let row = PanelPresentationMapper.network(wifi: WiFiStatus(state: .connected, rssi: -50),
+            // Upstream now turns the second line into a location-permission hint
+            // while the Wi-Fi name is withheld, so the address needs an
+            // authorized status to be shown on the Wi-Fi row.
+            let wifi = WiFiStatus(state: .connected, rssi: -50, nameAccess: .authorized)
+            let row = PanelPresentationMapper.network(wifi: wifi,
                 connection: connection, wired: nil, isConstrained: false, isResolvingName: false,
                 localIPAddress: "192.168.1.28", localization: localization)
             XCTAssertTrue(row.subtitle.hasPrefix("192.168.1.28"))

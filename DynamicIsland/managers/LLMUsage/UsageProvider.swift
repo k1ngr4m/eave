@@ -69,6 +69,9 @@ struct UsageSnapshot: Equatable {
     var quotaUpdatedAt: Date? = nil
     var quotaIsStale = false
     var newAPIAccounts: [NewAPIAccountSnapshot] = []
+    /// True once a provider has read this machine's own agent logs for the
+    /// snapshot, so the view can show local totals next to any quota gauges.
+    var hasLocalUsage = false
     var lastUpdated: Date = .distantPast
 }
 

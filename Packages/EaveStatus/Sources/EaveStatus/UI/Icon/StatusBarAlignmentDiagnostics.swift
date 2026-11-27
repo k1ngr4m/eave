@@ -117,7 +117,7 @@ final class StatusBarAlignmentDiagnostics {
 
     init?(environment: [String: String] = ProcessInfo.processInfo.environment,
           arguments: [String] = ProcessInfo.processInfo.arguments) {
-        guard Bundle.main.bundleIdentifier?.contains(".dev.") == true,
+        guard AppMetadata.isDevelopmentBundle(identifier: Bundle.main.bundleIdentifier),
               let path = environment[Self.environmentKey], path.hasPrefix("/") else { return nil }
         outputURL = URL(fileURLWithPath: path)
         let fixture = arguments.first { $0.hasPrefix(Self.fixtureArgumentPrefix) }

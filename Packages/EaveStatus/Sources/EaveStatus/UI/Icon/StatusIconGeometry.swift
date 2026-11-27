@@ -42,6 +42,11 @@ enum StatusIconGeometry {
     static let batteryValueTopGapWidth: CGFloat = 64
     static let batteryChargingBoltTopGapWidth: CGFloat = 50
 
+    /// Horizontal clearance between the top-gap value text's ink and the ring
+    /// arc's centreline. It includes half of the default 8-unit stroke so the
+    /// visible inner edge of the arc still clears the glyphs, not just the path.
+    static let batteryValueTopGapClearance: CGFloat = 6
+
     static let batteryValueBaseFontSize: CGFloat = 20
     static let batteryChargingBoltCalibration: CGFloat = 220.0 / 180.0
 
@@ -196,6 +201,23 @@ enum StatusIconGeometry {
         return visibleCoordinate + gap
     }
 
+    /// Arc-length span of the top gap that just clears value text whose glyph
+    /// ink is `inkWidth` wide and centred on `artworkCenterX`.
+    ///
+    /// The gap is centred on the top of the circle, so each arc end sits
+    /// `asin((inkWidth / 2 + clearance) / batteryRadius)` from vertical and the
+    /// required arc length is twice that angle times the radius. A three-digit
+    /// value such as "100" is wide enough to need a larger gap than the fixed
+    /// `batteryValueTopGapWidth`; narrower values keep the historical width.
+    static func batteryValueGapWidth(clearingInkWidth inkWidth: CGFloat) -> CGFloat {
+        guard inkWidth.isFinite, inkWidth > 0 else { return batteryValueTopGapWidth }
+        let halfSpan = inkWidth / 2 + batteryValueTopGapClearance
+        let ratio = min(1, max(0, Double(halfSpan / batteryRadius)))
+        let required = 2 * batteryRadius * CGFloat(asin(ratio))
+        guard required.isFinite else { return batteryValueTopGapWidth }
+        return max(batteryValueTopGapWidth, required)
+    }
+
     /// Stops the charging-effect endpoint at the left edge if the battery fill
     /// currently ends inside the top gap.
     static func lastVisibleProgress(
@@ -213,6 +235,30 @@ enum StatusIconGeometry {
             return clampedProgress
         }
         return gapStart
+    }
+
+    /// Maps battery progress to the progress-space arc end for a `.split` top
+    /// gap (#205). The gap carries no progress, so the visible arc spans the
+    /// whole 0–100% scale: the left visible half is 0–50% and the right visible
+    /// half is 50–100%. Feeding the result to `batteryFill` fills exactly the
+    /// requested fraction of the visible arc, so 51 and 59 no longer look alike.
+    static func splitFillProgress(
+        forProgress progress: Double,
+        hasTopGap: Bool,
+        topGapWidth: CGFloat = batteryChargingBoltTopGapWidth
+    ) -> Double {
+        let clampedProgress = clampedUnit(progress)
+        guard hasTopGap else { return clampedProgress }
+        let visibleArcLength = visibleFraction(
+            forProgress: 1,
+            hasTopGap: true,
+            topGapWidth: topGapWidth
+        )
+        return Self.progress(
+            forVisibleFraction: clampedProgress * visibleArcLength,
+            hasTopGap: true,
+            topGapWidth: topGapWidth
+        )
     }
 
     private static func clampedUnit(_ value: Double) -> Double {
@@ -587,14 +633,77 @@ enum StatusIconGeometry {
         return path
     }
 
+    /// Width of the gap left between a left/right ring's two arcs when no
+    /// accessory sits in it, and the range it is clamped to.
+    static let airPodsMinimumGapWidth: CGFloat = 16
+    static let airPodsMaximumGapWidth: CGFloat = 24
+    static let airPodsGapWidth: CGFloat = 18
+
+    /// The unfilled track of one side of a left/right ring.
+    static func airPodsTrack(
+        position: RingSegmentPosition,
+        gapWidth: CGFloat = airPodsGapWidth,
+        topGapWidth: CGFloat? = nil
+    ) -> CGPath {
+        airPodsArc(position: position, progress: 1, gapWidth: gapWidth, topGapWidth: topGapWidth)
+    }
+
+    /// One side of a left/right ring. Each arc starts at the ring's bottom
+    /// opening and fills up its own side; at full progress it reaches the top
+    /// gap, which is shared by both sides. `topGapWidth` matches the single
+    /// ring's gap so an accessory keeps the same clearance; `nil` uses the
+    /// fixed legacy gap.
+    static func airPodsArc(
+        position: RingSegmentPosition,
+        progress: Double,
+        gapWidth: CGFloat = airPodsGapWidth,
+        topGapWidth: CGFloat? = nil
+    ) -> CGPath {
+        guard progress.isFinite else { return CGMutablePath() }
+        let fraction = min(1, max(0, progress))
+        guard fraction > 0 else { return CGMutablePath() }
+
+        let safeGap: CGFloat
+        if let topGapWidth {
+            let maximumArcLength = batteryRadius * batterySweep
+            safeGap = topGapWidth.isFinite
+                ? min(maximumArcLength, max(0, topGapWidth))
+                : 0
+        } else {
+            safeGap = gapWidth.isFinite
+                ? min(airPodsMaximumGapWidth, max(airPodsMinimumGapWidth, gapWidth))
+                : 10
+        }
+        let gapAngle = safeGap / batteryRadius
+        let halfSweep = (batterySweep - gapAngle) / 2
+        let start: CGFloat
+        let end: CGFloat
+        switch position {
+        case .left:
+            start = batteryStart
+            end = batteryStart + halfSweep * CGFloat(fraction)
+        case .right:
+            start = batteryStart + batterySweep
+            end = start - halfSweep * CGFloat(fraction)
+        }
+        return arc(
+            center: batteryCenter,
+            radius: batteryRadius,
+            start: start,
+            end: end,
+            clockwise: position == .right
+        )
+    }
+
     private static func arc(
         center: CGPoint,
         radius: CGFloat,
         start: CGFloat,
-        end: CGFloat
+        end: CGFloat,
+        clockwise: Bool = false
     ) -> CGPath {
         let path = CGMutablePath()
-        path.addArc(center: center, radius: radius, startAngle: start, endAngle: end, clockwise: false)
+        path.addArc(center: center, radius: radius, startAngle: start, endAngle: end, clockwise: clockwise)
         return path
     }
 }

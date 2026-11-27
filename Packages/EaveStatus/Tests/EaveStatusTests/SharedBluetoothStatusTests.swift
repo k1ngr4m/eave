@@ -205,7 +205,10 @@ private final class SharedBatteryScanner: BluetoothLEBatteryScanning {
     var isRunning = false
     var isScanning = false
     var allowed: Set<UUID> = []
-    func setAllowedReadDeviceIDs(_ ids: Set<UUID>) { allowed = ids }
+    func setAllowedReadDeviceIDs(_ ids: Set<UUID>) -> [UUID: DeviceOperationToken] {
+        allowed = ids
+        return [:]
+    }
     func start() { isRunning = true }
     func refresh() {}
     func stop() { isRunning = false }

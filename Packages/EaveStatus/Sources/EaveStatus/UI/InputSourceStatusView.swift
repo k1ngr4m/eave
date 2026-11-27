@@ -6,6 +6,7 @@ import SwiftUI
 /// shape as the battery and network rows: the panel stays a list of rows, and
 /// the input sources only appear once the user asks for them.
 struct InputSourceStatusView: View {
+    @Environment(\.statusPanelBoldTextEnabled) private var panelBoldText
     @EnvironmentObject private var localization: Localization
 
     let state: InputSourcePanelState
@@ -13,9 +14,9 @@ struct InputSourceStatusView: View {
     let onOpenKeyboardSettings: () -> Void
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(alignment: .center, spacing: PanelSummaryActionMetrics.actionSpacing) {
             Button(action: onOpen) {
-                HStack(spacing: 10) {
+                HStack(alignment: .center, spacing: 10) {
                     PanelSymbolView(
                         source: .symbol(name: "keyboard", variableValue: nil, fallback: nil)
                     )
@@ -25,15 +26,18 @@ struct InputSourceStatusView: View {
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(state.title)
-                            .font(.headline)
+                            .font(.headline.weight(panelBoldText ? .semibold : .regular))
                             .lineLimit(1)
                         subtitle
                     }
 
                     Spacer(minLength: 0)
 
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
+                    PanelActionGlyph(
+                        systemName: "chevron.right",
+                        font: .caption.weight(.semibold),
+                        size: PanelSummaryActionMetrics.actionSlot
+                    )
                         .foregroundStyle(.tertiary)
                         .accessibilityHidden(true)
                 }
@@ -44,9 +48,8 @@ struct InputSourceStatusView: View {
             .accessibilityValue(state.currentName ?? "")
 
             Button(action: onOpenKeyboardSettings) {
-                Image(systemName: "gearshape")
+                PanelActionGlyph(systemName: "gearshape", size: PanelSummaryActionMetrics.actionSlot)
                     .foregroundStyle(.secondary)
-                    .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

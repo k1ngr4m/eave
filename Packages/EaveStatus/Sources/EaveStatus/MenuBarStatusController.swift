@@ -78,6 +78,8 @@ public final class MenuBarStatusController {
     private let lowPowerModeSynchronizer = LowPowerModeControlSynchronizer()
     private let battery = HostBatteryMonitor()
     let iconPresentation: IconPresentationViewModel
+    /// Reads the AirPods battery for the ring while the ring shows it.
+    let airPodsRingDemand: AirPodsRingDemandWiring
     private let clock = ChargingEffectClock()
     private let motion = ChargingEffectMotionMonitor()
     private let openSettings: () -> Void
@@ -121,6 +123,7 @@ public final class MenuBarStatusController {
             )
         )
         self.store = store
+        airPodsRingDemand = AirPodsRingDemandWiring(settings: settings, bluetooth: store.bluetoothDevices)
         store.bindInputSettings(settings)
         store.bindLocalIPSettings(settings)
         store.bindLowPowerModeSettings(settings)
@@ -140,6 +143,8 @@ public final class MenuBarStatusController {
             preferences: settings.iconPresentationPublisher,
             inputSources: inputSourceController.$state.map(\.selectedDescriptor).removeDuplicates().eraseToAnyPublisher(),
             highPowerModes: highPowerModeMonitor.$isHighPowerMode.removeDuplicates().eraseToAnyPublisher(),
+            hardwareMetrics: store.hardwareMetrics.observable.snapshotPublisher,
+            airPodsBatteries: airPodsRingDemand.airPodsBattery,
             resolveInputs: { IconPresentationResourceResolver.inputs(snapshot: $0) }
         )
     }
@@ -147,6 +152,7 @@ public final class MenuBarStatusController {
     public func start() {
         guard statusBar == nil, !stopped else { return }
         iconPresentation.start()
+        airPodsRingDemand.start()
         highPowerModeMonitor.start()
         lowPowerModeSynchronizer.start(settings: settings, helper: .shared)
         settings.$connectionCenterSource.combineLatest(settings.$enabledPopupSections)
@@ -166,10 +172,21 @@ public final class MenuBarStatusController {
             chargingEffectClock: clock, inputSourceController: inputSourceController
         )
         statusBar?.setUsesTrioIcon(usesTrioIcon)
+        // The icon samples only the metrics its ring and bottom indicator show.
+        iconPresentation.$hardwareMetricDemand
+            .sink { [weak self] metrics in
+                guard let self else { return }
+                if metrics.isEmpty {
+                    self.store.hardwareMetrics.end(.menuBarArc)
+                } else {
+                    self.store.hardwareMetrics.begin(.menuBarArc, metrics: metrics)
+                }
+            }
+            .store(in: &subscriptions)
         motion.onChange = { [weak self] _ in self?.updateChargingEffect() }
         motion.start()
         Publishers.CombineLatest3(store.$snapshot.map(\.battery).removeDuplicates(),
-                                  settings.$showsChargingEffect.removeDuplicates(),
+                                  settings.$showsMenuBarChargingEffect.removeDuplicates(),
                                   store.$isDisplayAsleep.removeDuplicates())
             .sink { [weak self] battery, enabled, asleep in
                 guard let self else { return }
@@ -193,6 +210,7 @@ public final class MenuBarStatusController {
         motion.onChange = nil
         motion.stop()
         clock.stop()
+        airPodsRingDemand.stop()
         store.bluetoothDevices.setHostMonitoringEnabled(false)
         store.stop()
         iconPresentation.stop()
@@ -222,6 +240,12 @@ public final class MenuBarStatusController {
     }
 
     public func closePanel() { statusBar?.closePopover() }
+
+    /// Whether the Dock tile may animate its charging effect. Upstream split the
+    /// charging effect per surface; the menu-bar item follows its own switch.
+    var dockChargingEffectEnabled: AnyPublisher<Bool, Never> {
+        settings.$showsDockChargingEffect.removeDuplicates().eraseToAnyPublisher()
+    }
     public func setVisible(_ visible: Bool) {
         isVisible = visible
         statusBar?.setVisible(visible)
@@ -237,7 +261,7 @@ public final class MenuBarStatusController {
     }
 
     private func updateChargingEffect() {
-        clock.update(battery: store.snapshot.battery, enabled: statusBar != nil && settings.showsChargingEffect && isVisible && usesTrioIcon,
+        clock.update(battery: store.snapshot.battery, enabled: statusBar != nil && settings.showsMenuBarChargingEffect && isVisible && usesTrioIcon,
                      reduceMotion: motion.shouldReduceMotion, displayAsleep: store.isDisplayAsleep)
     }
 }

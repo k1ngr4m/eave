@@ -7,7 +7,9 @@ final class BluetoothSettingsTests: XCTestCase {
         let suite = "EaveStatusTests.BluetoothSettings.\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
-        let settings = SettingsStore(defaults: defaults)
+        // The listening-mode preview is development-only: a packaged build
+        // scrubs it, so persistence of the preview rows needs a development store.
+        let settings = SettingsStore(defaults: defaults, isDevelopmentBuild: true)
         let keyboard = BluetoothDevice(id: "AA:BB:CC:DD:EE:01", name: "Keyboard", kind: .peripheral(.keyboard), isConnected: true)
         let mouse = BluetoothDevice(id: "AA:BB:CC:DD:EE:02", name: "Mouse", kind: .peripheral(.mouse), isConnected: true)
 
@@ -27,7 +29,7 @@ final class BluetoothSettingsTests: XCTestCase {
         settings.moveBluetoothDevices(fromOffsets: IndexSet(integer: 1), toOffset: 0, in: [keyboard, mouse])
         settings.setBluetoothDeviceHidden(mouse.id, hidden: true)
 
-        let saved = SettingsStore(defaults: defaults)
+        let saved = SettingsStore(defaults: defaults, isDevelopmentBuild: true)
         XCTAssertTrue(saved.enabledPopupSections.contains(.bluetooth))
         XCTAssertEqual(saved.bluetoothSymbolScale, 1.2)
         XCTAssertEqual(saved.connectionCenterSource, .bluetoothDevice)

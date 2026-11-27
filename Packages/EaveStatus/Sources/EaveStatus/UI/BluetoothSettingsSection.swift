@@ -55,13 +55,19 @@ struct BluetoothSettingsSection: View {
                 .help(localization.string(.settingsBluetoothShowInStatusPanelDescription))
             HStack {
                 HStack(spacing: 12) {
-                    Text(localization.string(.settingsBluetoothSymbolScale)).accessibilityHidden(true)
+                    Text(localization.string(.settingsMiddleIconSize)).accessibilityHidden(true)
                     Spacer(minLength: 12)
                     HStack(spacing: 6) {
-                        Slider(value: $store.bluetoothSymbolScale, in: SettingsStore.bluetoothSymbolScaleRange, step: 0.05) {
-                            Text(localization.string(.settingsBluetoothSymbolScale))
+                        // Upstream unified the middle-icon size, so this slider
+                        // now scales Wi-Fi, Bluetooth, input source and numbers alike.
+                        Slider(value: Binding(
+                            get: { store.bluetoothSymbolScale },
+                            set: { store.bluetoothSymbolScale = $0 }
+                        ), in: SettingsStore.bluetoothSymbolScaleRange, step: 0.05) {
+                            Text(localization.string(.settingsMiddleIconSize))
                         }
                         .labelsHidden()
+                        .help(localization.string(.settingsMiddleIconSizeDescription))
                         Text("\(Int(round(store.bluetoothSymbolScale * 100)))%")
                             .font(.system(.callout, design: .monospaced))
                             .foregroundStyle(.secondary)
@@ -337,7 +343,7 @@ struct BluetoothSettingsSection: View {
                 if enabled {
                     NSApp.activate(ignoringOtherApps: true)
                 }
-                statusStore.setBluetoothEnabled(enabled)
+                statusStore.setBluetoothDeviceMonitoringEnabled(enabled)
             }
         )
     }

@@ -14,7 +14,11 @@ struct DockIconRenderKey: Hashable {
                 gap: ring.gap,
                 accessory: ring.accessory,
                 effect: nil,
-                strokeScale: ring.strokeScale
+                strokeScale: ring.strokeScale,
+                // Every other field that changes the raster stays in the key.
+                gapProgressMode: ring.gapProgressMode,
+                layout: ring.layout,
+                isPartial: ring.isPartial
             ),
             center: scene.center,
             footer: scene.footer

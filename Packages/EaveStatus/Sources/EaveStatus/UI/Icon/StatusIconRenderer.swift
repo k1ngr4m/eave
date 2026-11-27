@@ -973,7 +973,16 @@ extension StatusIconRenderer {
     }
 
     private static func supports(_ scene: IconSceneState) -> Bool {
-        if let ring = scene.outerRing, ring.segments.count != 1 { return false }
+        if let ring = scene.outerRing {
+            switch ring.layout {
+            case .standard:
+                guard ring.segments.count == 1 else { return false }
+            case .leftRight:
+                let positions = ring.segments.compactMap(\.position)
+                guard ring.segments.count == 2, positions.count == 2,
+                      Set(positions) == [.left, .right] else { return false }
+            }
+        }
         if case let .dots(dots) = scene.footer,
            dots.count > StatusIconGeometry.volumeDots().count {
             return false
@@ -993,18 +1002,32 @@ extension StatusIconRenderer {
         let drawsAccessory = regions.contains(.ringAccessory) && ring.accessory != nil
         guard drawsRing || drawsAccessory else { return }
 
+        if ring.layout == .leftRight {
+            drawLeftRightRing(ring, in: context, foreground: foreground, palette: palette, regions: regions)
+            return
+        }
+
         guard let segment = ring.segments.first else { return }
         let hasTopGap = ring.gap != .closed
-        let topGapWidth = ring.gap == .indicator
-            ? StatusIconGeometry.batteryChargingBoltTopGapWidth
-            : StatusIconGeometry.batteryValueTopGapWidth
+        let topGapWidth = ringTopGapWidth(gap: ring.gap, accessory: ring.accessory)
         let lineWidth = 8 * CGFloat(ring.strokeScale)
+
+        // In `.split` mode the top gap carries no progress, so the arc and its
+        // charging effect follow a progress-space head that fills the visible
+        // arc evenly (left half 0–50%, right half 50–100%, #205).
+        let drawProgress = ring.gapProgressMode == .split
+            ? StatusIconGeometry.splitFillProgress(
+                forProgress: segment.progress,
+                hasTopGap: hasTopGap,
+                topGapWidth: topGapWidth
+            )
+            : segment.progress
 
         let arcColor = sceneColor(for: segment.color, foreground: foreground, palette: palette)
         let effectFrame = ring.effect.flatMap { _ in
             phase.flatMap {
                 ChargingEffectPolicy.frame(
-                    progress: segment.progress,
+                    progress: drawProgress,
                     phase: $0,
                     hasTopGap: hasTopGap,
                     topGapWidth: topGapWidth
@@ -1024,7 +1047,7 @@ extension StatusIconRenderer {
             context.setLineWidth(lineWidth)
             context.setStrokeColor(arcColor)
             context.addPath(StatusIconGeometry.batteryFill(
-                progress: segment.progress,
+                progress: drawProgress,
                 hasTopGap: hasTopGap,
                 topGapWidth: topGapWidth
             ))
@@ -1104,6 +1127,119 @@ extension StatusIconRenderer {
                 )
             }
         }
+    }
+
+    /// A left/right ring: one arc per side, each drawn from the bottom
+    /// opening up to the shared top gap. Static: it carries no charging effect.
+    private static func drawLeftRightRing(
+        _ ring: OuterRingState,
+        in context: CGContext,
+        foreground: CGColor,
+        palette: BatteryStatusColorPalette,
+        regions: IconSceneRegion
+    ) {
+        // An accessory widens the gap to the single ring's value gap so it keeps
+        // the same clearance from both arcs; without one the gap stays fixed.
+        let topGapWidth: CGFloat? = ring.accessory == nil
+            ? nil
+            : ringTopGapWidth(gap: .value, accessory: ring.accessory)
+        let lineWidth = min(12, 8 * CGFloat(ring.strokeScale))
+
+        if regions.contains(.ringTrack) {
+            context.setLineWidth(lineWidth)
+            context.setStrokeColor(foreground.copy(alpha: inactiveTrackAlpha) ?? foreground)
+            for position in [RingSegmentPosition.left, .right] {
+                context.addPath(StatusIconGeometry.airPodsTrack(position: position, topGapWidth: topGapWidth))
+            }
+            context.strokePath()
+        }
+        if regions.contains(.ringFill) {
+            for segment in ring.segments {
+                guard let position = segment.position else { continue }
+                context.setLineWidth(lineWidth)
+                context.setStrokeColor(sceneColor(for: segment.color, foreground: foreground, palette: palette))
+                context.addPath(StatusIconGeometry.airPodsArc(
+                    position: position, progress: segment.progress, topGapWidth: topGapWidth
+                ))
+                context.strokePath()
+            }
+        }
+
+        guard regions.contains(.ringAccessory), let accessory = ring.accessory else { return }
+        context.saveGState()
+        context.setShadow(
+            offset: CGSize(width: 0, height: 0.75),
+            blur: 0.75,
+            color: CGColor(gray: 0, alpha: 0.38)
+        )
+        defer { context.restoreGState() }
+        switch accessory {
+        case let .symbol(symbol):
+            drawTopGapSymbol(symbol, foreground: foreground, palette: palette, in: context)
+        case let .text(text):
+            let fontSize = batteryValueFontSize(scale: text.scale)
+            drawSceneText(
+                text.text,
+                color: sceneColor(for: text.color, foreground: foreground, palette: palette),
+                fontSize: fontSize,
+                baseline: StatusIconGeometry.batteryValueBaseline(fontSize: fontSize),
+                in: context
+            )
+        }
+    }
+
+    /// Glyph height per point of symbol size for the top-gap symbols, measured
+    /// once. SF Symbols report sizes rounded to whole points, so this reference
+    /// size stays large enough for the rounding to be negligible.
+    private static let topGapSymbolHeightsPerPoint: [String: CGFloat] = {
+        ["airpods", "headphones"].reduce(into: [:]) { heights, name in
+            let referencePointSize: CGFloat = 200
+            if let height = configuredSymbol(
+                name: name, pointSize: referencePointSize, foreground: .labelColor
+            )?.image.size.height, height.isFinite, height > 0 {
+                heights[name] = height / referencePointSize
+            }
+        }
+    }()
+
+    private static func topGapSymbolPointSize(name: String, targetHeight: CGFloat) -> CGFloat {
+        let heightPerPoint = topGapSymbolHeightsPerPoint[name] ?? 1.34
+        let pointSize = targetHeight / heightPerPoint
+        return pointSize.isFinite && pointSize > 0 ? pointSize : 18
+    }
+
+    /// A symbol accessory sized to the top gap: its ink is as tall as the
+    /// battery's own bolt and percentage markers, and no taller than the gap.
+    private static func drawTopGapSymbol(
+        _ symbol: IconSymbolState,
+        foreground: CGColor,
+        palette: BatteryStatusColorPalette,
+        in context: CGContext
+    ) {
+        let tint = sceneColor(for: symbol.color, foreground: foreground, palette: palette)
+        let center = StatusIconGeometry.batteryTopIndicatorCenter(
+            boltScale: batteryChargingBoltScale(textScale: symbol.scale)
+        )
+        let calibratedHeight = batteryTopIndicatorHeight(textScale: symbol.scale)
+        let availableHeight = max(1, center.y * 2 - 2)
+        let pointSize = topGapSymbolPointSize(
+            name: resolvedTopGapSymbolName(symbol),
+            targetHeight: min(calibratedHeight, availableHeight)
+        )
+        drawOfficialSymbol(
+            name: resolvedTopGapSymbolName(symbol),
+            pointSize: pointSize,
+            center: center,
+            foreground: tint,
+            in: context
+        )
+    }
+
+    private static func resolvedTopGapSymbolName(_ symbol: IconSymbolState) -> String {
+        guard case let .symbol(name, _, fallback) = symbol.source else { return "airpods" }
+        if availableSymbol(name) { return name }
+        if let fallback, availableSymbol(fallback) { return fallback }
+        return symbol.color == .bluetooth ? BluetoothDeviceRowIcon.genericSymbol : "wifi"
     }
 
     private static func drawSceneCenter(
@@ -1269,6 +1405,8 @@ extension StatusIconRenderer {
         switch role {
         case .primary:
             foreground
+        case .discharging:
+            palette.dischargingIsSystem ? foreground : palette.discharging
         case .inactive:
             foreground.copy(alpha: inactiveTrackAlpha) ?? foreground
         case .critical:
@@ -1279,8 +1417,12 @@ extension StatusIconRenderer {
             palette.highPower
         case .powered:
             palette.charging
+        case .connected:
+            palette.connected
         case .bluetooth:
             bluetoothColor(foreground: foreground)
+        case .custom(let rgba):
+            rgba.normalized().cgColor
         }
     }
 
@@ -1304,6 +1446,40 @@ extension StatusIconRenderer {
         context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
         context.textPosition = CGPoint(x: baseline.x - inkBounds.midX, y: baseline.y)
         CTLineDraw(line, context)
+    }
+
+    /// Glyph-path ink width of a top-gap value string at its configured scale,
+    /// measured the same way `drawSceneAccessoryText` centres it. Feeds the
+    /// ring's top-gap width so three-digit values clear the arc ends.
+    private static func accessoryTextInkWidth(_ text: IconTextState) -> CGFloat {
+        // A trailing degree glyph rides toward the gap edge by design — the
+        // numeric part is what stays centred — so only measure the number.
+        let measured = text.text.count > 1 && text.text.hasSuffix("°")
+            ? String(text.text.dropLast())
+            : text.text
+        let line = sceneTextLine(
+            measured,
+            color: CGColor(gray: 1, alpha: 1),
+            fontSize: batteryValueFontSize(scale: text.scale)
+        )
+        return CTLineGetBoundsWithOptions(line, [.useGlyphPathBounds]).width
+    }
+
+    /// Top-gap arc length for a ring. Value text widens the gap to clear its own
+    /// glyph ink (a three-digit "100" used to touch the arcs); fixed-width
+    /// symbols (bolt, plug) keep the symbolic gap.
+    static func ringTopGapWidth(gap: RingGapStyle, accessory: RingAccessoryState?) -> CGFloat {
+        switch gap {
+        case .indicator:
+            return StatusIconGeometry.batteryChargingBoltTopGapWidth
+        case .value, .closed:
+            if case let .text(text)? = accessory {
+                return StatusIconGeometry.batteryValueGapWidth(
+                    clearingInkWidth: accessoryTextInkWidth(text)
+                )
+            }
+            return StatusIconGeometry.batteryValueTopGapWidth
+        }
     }
 
     private static func sceneTextLine(_ text: String, color: CGColor, fontSize: CGFloat) -> CTLine {

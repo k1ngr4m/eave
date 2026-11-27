@@ -58,7 +58,7 @@ public struct MenuBarBluetoothState: Equatable, Sendable {
 
 extension BluetoothDeviceController {
     var hostStatusPublisher: AnyPublisher<MenuBarBluetoothState, Never> {
-        Publishers.CombineLatest4($devices, $batteryLevels, $availability, $hasReadDevices)
+        Publishers.CombineLatest4($devices, $batteryLevels, $availability, $hasLoadedDevices)
             .map { MenuBarBluetoothState(devices: $0, batteryLevels: $1, availability: $2, hasReadDevices: $3) }
             .removeDuplicates()
             .eraseToAnyPublisher()

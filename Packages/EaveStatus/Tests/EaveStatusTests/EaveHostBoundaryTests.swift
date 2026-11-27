@@ -158,7 +158,8 @@ private final class FixedAudioReader: AudioStatusReadingProviding {
 @MainActor
 private final class SilentAudioEvents: VolumeEventMonitoring {
     func start(onDefaultDeviceChange: @escaping @MainActor @Sendable () -> Void,
-               onVolumeChange: @escaping @MainActor @Sendable () -> Void) {}
+               onVolumeChange: @escaping @MainActor @Sendable () -> Void,
+               onDeviceListChange: @escaping @MainActor @Sendable () -> Void) {}
     func reconcile() {}
     func recover() {}
     func stop() {}

@@ -32,7 +32,7 @@ final class PhaseTwoAudioTests: XCTestCase {
             inputDevices: { [device] }, selectInput: { selected.append($0.id) },
             setVolume: { _ in XCTFail("Input must not write output volume") },
             toggleMute: { XCTFail("Input must not mute output") },
-            setInputScalar: { scalars.append($0) }, toggleInputMute: { mutes += 1 }
+            setInputScalar: { scalar, _ in scalars.append(scalar) }, toggleInputMute: { mutes += 1 }
         )
         actions.selectInput(PanelAudioDeviceID(id: 7, uid: "stale"))
         actions.selectInput(PanelAudioDeviceID(id: 7, uid: "microphone"))
@@ -101,12 +101,11 @@ final class PhaseTwoAudioTests: XCTestCase {
         let view = NSView(frame: NSRect(x: 10, y: 10, width: 310, height: 100))
         window.contentView?.addSubview(view)
         let targets = PopoverScrollTargets()
-        targets.registerAudioInput(view)
-        XCTAssertTrue(targets.containsAudioInput(at: NSPoint(x: 30, y: 30), in: window))
-        XCTAssertFalse(targets.containsAudioInput(at: NSPoint(x: 30, y: 150), in: window))
-        XCTAssertFalse(targets.containsVolumeControl(at: NSPoint(x: 30, y: 30), in: window))
-        targets.unregisterAudioInput(view)
-        XCTAssertFalse(targets.containsAudioInput(at: NSPoint(x: 30, y: 30), in: window))
+        targets.register(view, as: .audioInput)
+        XCTAssertEqual(targets.target(at: NSPoint(x: 30, y: 30), in: window), .audioInput)
+        XCTAssertNil(targets.target(at: NSPoint(x: 30, y: 150), in: window))
+        targets.unregister(view)
+        XCTAssertNil(targets.target(at: NSPoint(x: 30, y: 30), in: window))
     }
 
     func testListeningEndpointFallbackRequiresNoConflictingAddress() {
@@ -133,9 +132,9 @@ final class PhaseTwoAudioTests: XCTestCase {
         draft.receiveSystemState(deviceIdentity: PanelAudioInputIdentity(rawValue: 7), scalar: 0.5)
         draft.setEditing(true)
         var writes: [Double] = []
-        draft.setSliderValue(0.7, systemScalar: 0.5) { writes.append($0) }
+        draft.setSliderValue(0.7, systemScalar: 0.5) { value, _ in writes.append(value) }
         draft.receiveSystemState(deviceIdentity: PanelAudioInputIdentity(rawValue: 8), scalar: 0.2)
-        draft.setSliderValue(0.9, systemScalar: 0.2) { writes.append($0) }
+        draft.setSliderValue(0.9, systemScalar: 0.2) { value, _ in writes.append(value) }
         XCTAssertFalse(draft.isEditing)
         XCTAssertEqual(draft.value, 0.2)
         XCTAssertEqual(writes, [0.7])

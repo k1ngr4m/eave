@@ -130,19 +130,9 @@ struct JSONLUsageParser {
         else { return true }
         return modified >= cutoff
     }
-
-    /// Stream a JSONL file line by line, calling `process` for each valid record.
-    /// Avoids loading the entire file into memory.
-    private static func streamLines(
-        from file: URL,
-        weekStart: Date,
-        sessionStart: Date,
-        now: Date,
-        seen: inout Set<String>,
-        perModel: inout [String: UsageTotals],
-        snapshot: inout UsageSnapshot
-    ) {
-        let cal = Calendar.current
+    /// Stream a JSONL file line by line and fold each valid record into the
+    /// accumulator. Avoids loading the entire file into memory.
+    private static func streamLines(from file: URL, accumulator: inout UsageAccumulator) {
         guard let handle = try? FileHandle(forReadingFrom: file) else { return }
         defer { try? handle.close() }
 
@@ -151,31 +141,10 @@ struct JSONLUsageParser {
         let maxRecordSize = 1024 * 1024 // 1 MB max per record
         var discardingOversized = false
 
-        func processRecord(_ rec: UsageRecord) {
-            guard rec.timestamp >= weekStart else { return }
-            if let key = rec.dedupKey {
-                if seen.contains(key) { return }
-                seen.insert(key)
-            }
-            let cost = ModelPricing.cost(model: rec.model, inputTokens: rec.uncachedInputTokens, outputTokens: rec.outputTokens,
-                                         cacheReadTokens: rec.cacheReadTokens, cacheWriteTokens: rec.cacheWriteTokens)
-            func add(_ t: inout UsageTotals) {
-                t.inputTokens += rec.inputTokens
-                t.outputTokens += rec.outputTokens
-                if let cost { t.costUSD += cost } else { t.hasUnpricedModel = true }
-            }
-            add(&snapshot.week)
-            if cal.isDate(rec.timestamp, inSameDayAs: now) { add(&snapshot.today) }
-            if rec.timestamp >= sessionStart { add(&snapshot.session) }
-            var mt = perModel[rec.model] ?? UsageTotals()
-            add(&mt)
-            perModel[rec.model] = mt
-        }
-
         var codexModel: String? = nil
         func processLine(_ line: Data) {
             guard !line.isEmpty, let rec = parseData(line, codexModel: &codexModel) else { return }
-            processRecord(rec)
+            accumulator.add(rec)
         }
 
         while autoreleasepool(invoking: { () -> Bool in
@@ -216,27 +185,63 @@ struct JSONLUsageParser {
     }
 
     static func aggregate(files: [URL], now: Date) -> UsageSnapshot {
-        var snapshot = UsageSnapshot()
-        var perModel: [String: UsageTotals] = [:]
-        var seen = Set<String>()
-        let sessionStart = now.addingTimeInterval(-5 * 3600)
-        let weekStart = now.addingTimeInterval(-7 * 86400)
-
-        for file in files where mayContainRecords(after: weekStart, file) {
-            streamLines(
-                from: file,
-                weekStart: weekStart,
-                sessionStart: sessionStart,
-                now: now,
-                seen: &seen,
-                perModel: &perModel,
-                snapshot: &snapshot
-            )
+        var accumulator = UsageAccumulator(now: now)
+        for file in files where mayContainRecords(after: accumulator.weekStart, file) {
+            streamLines(from: file, accumulator: &accumulator)
         }
-        snapshot.models = perModel
+        return accumulator.snapshot()
+    }
+}
+
+/// Folds parsed records into the session / today / week windows and the
+/// per-model totals. Every local-log provider folds through this type, so they
+/// all bucket, deduplicate and price records the same way.
+struct UsageAccumulator {
+    let now: Date
+    let sessionStart: Date
+    let weekStart: Date
+    private let calendar = Calendar.current
+    private var seen = Set<String>()
+    private var perModel: [String: UsageTotals] = [:]
+    private var folded = UsageSnapshot()
+
+    init(now: Date, sessionWindow: TimeInterval = 5 * 3600, weekWindow: TimeInterval = 7 * 86400) {
+        self.now = now
+        self.sessionStart = now.addingTimeInterval(-sessionWindow)
+        self.weekStart = now.addingTimeInterval(-weekWindow)
+    }
+
+    /// A record outside the week is dropped, a repeated `dedupKey` is counted
+    /// once, and a model without a price marks the total instead of costing $0.
+    mutating func add(_ rec: UsageRecord) {
+        guard rec.timestamp >= weekStart else { return }
+        if let key = rec.dedupKey {
+            if seen.contains(key) { return }
+            seen.insert(key)
+        }
+        let cost = ModelPricing.cost(model: rec.model, inputTokens: rec.uncachedInputTokens, outputTokens: rec.outputTokens,
+                                     cacheReadTokens: rec.cacheReadTokens, cacheWriteTokens: rec.cacheWriteTokens)
+        func add(_ t: inout UsageTotals) {
+            t.inputTokens += rec.inputTokens
+            t.outputTokens += rec.outputTokens
+            if let cost { t.costUSD += cost } else { t.hasUnpricedModel = true }
+        }
+        add(&folded.week)
+        if calendar.isDate(rec.timestamp, inSameDayAs: now) { add(&folded.today) }
+        if rec.timestamp >= sessionStart { add(&folded.session) }
+        var mt = perModel[rec.model] ?? UsageTotals()
+        add(&mt)
+        perModel[rec.model] = mt
+    }
+
+    /// The folded snapshot, costliest model first.
+    func snapshot() -> UsageSnapshot {
+        var result = folded
+        result.models = perModel
             .map { ModelUsage(model: $0.key, totals: $0.value, pool: nil) }
             .sorted { $0.totals.costUSD > $1.totals.costUSD }
-        snapshot.lastUpdated = now
-        return snapshot
+        result.lastUpdated = now
+        result.hasLocalUsage = true
+        return result
     }
 }

@@ -37,6 +37,7 @@ enum BluetoothDeviceRowExternalStatusPresentation {
 /// the row does not also spell it out or repeat it with a checkmark, which leaves
 /// its trailing space to the battery level and to whatever an action is doing.
 struct BluetoothDeviceRow: View {
+    @Environment(\.statusPanelBoldTextEnabled) private var panelBoldText
     @EnvironmentObject private var localization: Localization
     let device: BluetoothDevice
     let batteryLevels: [String: BluetoothBatteryLevel]
@@ -44,13 +45,33 @@ struct BluetoothDeviceRow: View {
     var nearbyMetadataByDeviceID: [String: NearbyBLEPanelRow] = [:]
     var appleStatusByDeviceID: [String: NearbyBLEPanelRowStatus] = [:]
     var canonicalStatusByDeviceID: [String: NearbyBLEPanelRowStatus] = [:]
+    var listeningMode: BluetoothListeningModePresentation? = nil
+    var onSelectListeningMode: (BluetoothListeningMode) -> Void = { _ in }
+    /// Drawn for a cached, connected AirPods row whose battery is still being
+    /// read: keeps the two-line height so the row does not grow when the level
+    /// lands.
+    var showsBatteryPlaceholder = false
     let actionState: BluetoothDeviceActionState?
     let isConfirmingDisconnect: Bool
     let onPerformAction: () -> Void
     let onRequestDisconnect: () -> Void
     let onCancelDisconnect: () -> Void
-
     var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            deviceRow
+            if device.isHuaweiAudio || device.isRedmiAudio || device.isOppoAudio,
+               let listeningMode, listeningMode.isControllable {
+                BluetoothListeningModeControl(
+                    presentation: listeningMode,
+                    onSelect: onSelectListeningMode
+                )
+                .padding(.leading, BluetoothPanelMetrics.iconColumnWidth + BluetoothPanelMetrics.iconTextSpacing)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var deviceRow: some View {
         let status = BluetoothDeviceActionPolicy.status(for: device, actionState: actionState)
         if isConfirmingDisconnect {
             HStack(spacing: BluetoothPanelMetrics.iconTextSpacing) {
@@ -63,7 +84,7 @@ struct BluetoothDeviceRow: View {
                     .lineLimit(1)
                 Button(localization.string(.bluetoothActionDisconnect), action: onPerformAction)
                     .buttonStyle(.plain)
-                    .font(.caption.weight(.semibold))
+                    .font(.caption.weight(panelBoldText ? .semibold : .regular))
                     .foregroundStyle(.red)
                     .lineLimit(1)
                 Button(localization.string(.bluetoothActionCancel), action: onCancelDisconnect)
@@ -81,14 +102,9 @@ struct BluetoothDeviceRow: View {
             .disabled(isActionInFlight)
             .help(actionHelp)
             .accessibilityElement(children: .combine)
-            // The word is gone from the row, so the state lives here instead: a
-            // screen reader still hears whether the device is connected.
             .accessibilityValue(rowAccessibilityValue)
             .accessibilityHint(actionHelp)
         } else {
-            // Read-only: a row a reading created has no paired connection to
-            // make or break, so it is not a button and offers no action. The
-            // level it carries is the whole of what it has to say.
             rowContent(status)
                 .accessibilityElement(children: .combine)
                 .accessibilityValue(rowAccessibilityValue)
@@ -104,7 +120,11 @@ struct BluetoothDeviceRow: View {
             batteryLevels: batteryLevels
         ) {
         case .inline:
-            inlineContent(status)
+            if showsBatteryPlaceholder {
+                componentContent(status)
+            } else {
+                inlineContent(status)
+            }
         case .components:
             componentContent(status)
         }
@@ -201,7 +221,7 @@ struct BluetoothDeviceRow: View {
 
     private var name: some View {
         Text(device.name)
-            .font(.body.weight(device.isConnected ? .semibold : .regular))
+            .font(.body.weight(device.isConnected && panelBoldText ? .semibold : .regular))
             .lineLimit(1)
             .truncationMode(.tail)
     }
@@ -247,6 +267,18 @@ struct BluetoothDeviceRow: View {
                 // its own, so the run is taken out of the combined element and
                 // read back from its text form, in `rowAccessibilityValue`.
                 .accessibilityHidden(true)
+        } else if showsBatteryPlaceholder {
+            // Same line height as the real level text so the row does not resize
+            // when the fresh battery reading replaces this bar.
+            Text(verbatim: "100%")
+                .font(.caption.monospacedDigit())
+                .hidden()
+                .overlay(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(Color.secondary.opacity(0.18))
+                        .frame(width: 54, height: 9)
+                }
+                .accessibilityHidden(true)
         }
     }
 
@@ -284,13 +316,18 @@ struct BluetoothDeviceRow: View {
             )
         }
         let state = stateAccessibilityValue
-        guard let level = BluetoothDevicePresentation.batteryLevelSegments(
-            for: device,
-            batteryLevels: batteryLevels
-        )?.plainText else {
+        guard let level = BluetoothDevicePresentation.batteryLevel(for: device, batteryLevels: batteryLevels) else {
             return state
         }
-        return "\(state), \(level)"
+        guard let text = level.segments?.plainText else { return state }
+        // The bolt is drawn inside the text run but carries no word of its own, so
+        // the charging state is announced here, localized, instead of leaving a
+        // silent glyph. Non-charging and unknown levels read exactly as before.
+        guard level.hasVisibleCharging else {
+            return "\(state), \(text)"
+        }
+        let charging = localization.string(.settingsBatteryMarkerCharging)
+        return "\(state), \(text), \(charging)"
     }
 
     /// What this row's status says, for the accessibility value that replaced the

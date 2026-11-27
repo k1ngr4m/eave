@@ -58,9 +58,7 @@ final class InputSourceSettingsTests: XCTestCase {
             ["volume", "battery"],
             forKey: SettingsStore.enabledPopupSectionsDefaultsKey
         )
-        // Keep this test about the input-source row: the one-shot VPN migration
-        // has its own coverage in `VPNRowSettingsTests`.
-        suite.defaults.set(true, forKey: SettingsStore.vpnPopupSectionIntroducedDefaultsKey)
+        // The VPN row is opt-in upstream now, so nothing adds it to a stored list.
 
         let store = SettingsStore(defaults: suite.defaults)
 
@@ -93,7 +91,8 @@ final class InputSourcePanelTests: XCTestCase {
         let state = InputSourcePanelMapper.map(
             state: controller.state,
             failure: nil,
-            localization: makeLocalization()
+            localization: makeLocalization(),
+            markerStyle: .systemIcon
         )
 
         XCTAssertEqual(state.rows.map(\.id), [abcRaw.id, pinyinRaw.id])
@@ -109,7 +108,8 @@ final class InputSourcePanelTests: XCTestCase {
         let state = InputSourcePanelMapper.map(
             state: controller.state,
             failure: nil,
-            localization: makeLocalization()
+            localization: makeLocalization(),
+            markerStyle: .systemIcon
         )
 
         XCTAssertTrue(state.rows.isEmpty)
@@ -139,7 +139,8 @@ final class InputSourcePanelTests: XCTestCase {
         let panel = InputSourcePanelMapper.map(
             state: state,
             failure: nil,
-            localization: makeLocalization()
+            localization: makeLocalization(),
+            markerStyle: .systemIcon
         )
 
         XCTAssertEqual(panel.rows.map(\.id), ["com.example.a", "com.example.b"])
@@ -154,7 +155,8 @@ final class InputSourcePanelTests: XCTestCase {
                 sourceID: pinyinRaw.id,
                 reason: .notConfirmed
             ),
-            localization: makeLocalization()
+            localization: makeLocalization(),
+            markerStyle: .systemIcon
         )
         let refused = InputSourcePanelMapper.map(
             state: InputSourceState.resolved(selectedID: abcRaw.id, rawSources: [abcRaw, pinyinRaw]),
@@ -162,7 +164,8 @@ final class InputSourcePanelTests: XCTestCase {
                 sourceID: pinyinRaw.id,
                 reason: .systemRefused(osStatus: -50)
             ),
-            localization: makeLocalization()
+            localization: makeLocalization(),
+            markerStyle: .systemIcon
         )
 
         XCTAssertNotEqual(unconfirmed.failureText, refused.failureText)

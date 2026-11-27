@@ -85,13 +85,91 @@ protocol InternetSharingDetecting: AnyObject {
     func isActive() -> Bool?
 }
 
+protocol WiFiEventReceiving: AnyObject {
+    func receive(_ event: WiFiEventSignal, generation: UInt64)
+}
+
 protocol WiFiEventMonitoring: AnyObject {
-    func start(delegate: any CWEventDelegate, events: [CWEventType])
-    func restart(delegate: any CWEventDelegate, events: [CWEventType])
+    func prepareForRestart()
+    func start(
+        receiver: any WiFiEventReceiving,
+        generation: UInt64,
+        events: [CWEventType]
+    )
+    func restart(
+        receiver: any WiFiEventReceiving,
+        generation: UInt64,
+        events: [CWEventType],
+        recreateClient: Bool
+    )
     func stop()
 }
 
 typealias WiFiClientFactory = () -> CWWiFiClient
+
+/// Ignores callbacks delivered by a superseded CoreWLAN client generation.
+final class CoreWLANEventDelegateProxy: NSObject, CWEventDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private weak var target: (any WiFiEventReceiving)?
+    private let generation: UInt64
+    private var isActive = true
+
+    init(target: any WiFiEventReceiving, generation: UInt64) {
+        self.target = target
+        self.generation = generation
+        super.init()
+    }
+
+    func invalidate() {
+        lock.withLock {
+            isActive = false
+            target = nil
+        }
+    }
+
+    func clientConnectionInterrupted() {
+        deliver(.connectionInterrupted)
+    }
+
+    func clientConnectionInvalidated() {
+        deliver(.connectionInvalidated)
+    }
+
+    func powerStateDidChangeForWiFiInterface(withName interfaceName: String) {
+        deliver(.powerChanged)
+    }
+
+    func ssidDidChangeForWiFiInterface(withName interfaceName: String) {
+        deliver(.ssidChanged)
+    }
+
+    func bssidDidChangeForWiFiInterface(withName interfaceName: String) {
+        deliver(.bssidChanged)
+    }
+
+    func linkDidChangeForWiFiInterface(withName interfaceName: String) {
+        deliver(.linkChanged)
+    }
+
+    func linkQualityDidChangeForWiFiInterface(
+        withName interfaceName: String,
+        rssi: Int,
+        transmitRate: Double
+    ) {
+        deliver(.linkQuality(rssi: rssi))
+    }
+
+    func modeDidChangeForWiFiInterface(withName interfaceName: String) {
+        deliver(.modeChanged)
+    }
+
+    private func deliver(_ event: WiFiEventSignal) {
+        lock.withLock {
+            guard isActive, let target else { return }
+            target.receive(event, generation: generation)
+        }
+    }
+}
 
 final class CoreWLANWiFiSystemReader: WiFiSystemReadingProviding {
     private let client: CWWiFiClient
@@ -127,28 +205,56 @@ final class CoreWLANWiFiSystemReader: WiFiSystemReadingProviding {
 final class CoreWLANWiFiEventMonitor: WiFiEventMonitoring {
     private let clientFactory: WiFiClientFactory
     private var client: CWWiFiClient
+    private var delegateProxy: CoreWLANEventDelegateProxy?
+    private var isConfigured = false
 
     init(clientFactory: @escaping WiFiClientFactory = { CWWiFiClient() }) {
         self.clientFactory = clientFactory
         self.client = clientFactory()
     }
 
-    func start(delegate: any CWEventDelegate, events: [CWEventType]) {
-        configure(delegate: delegate, events: events)
+    func start(
+        receiver: any WiFiEventReceiving,
+        generation: UInt64,
+        events: [CWEventType]
+    ) {
+        configure(receiver: receiver, generation: generation, events: events)
     }
 
-    func restart(delegate: any CWEventDelegate, events: [CWEventType]) {
+    func prepareForRestart() {
         clear()
-        client = clientFactory()
-        configure(delegate: delegate, events: events)
+    }
+
+    func restart(
+        receiver: any WiFiEventReceiving,
+        generation: UInt64,
+        events: [CWEventType],
+        recreateClient: Bool
+    ) {
+        clear()
+        if recreateClient {
+            client = clientFactory()
+        }
+        configure(receiver: receiver, generation: generation, events: events)
     }
 
     func stop() {
         clear()
     }
 
-    private func configure(delegate: any CWEventDelegate, events: [CWEventType]) {
-        client.delegate = delegate
+    private func configure(
+        receiver: any WiFiEventReceiving,
+        generation: UInt64,
+        events: [CWEventType]
+    ) {
+        delegateProxy?.invalidate()
+        let proxy = CoreWLANEventDelegateProxy(
+            target: receiver,
+            generation: generation
+        )
+        delegateProxy = proxy
+        client.delegate = proxy
+        isConfigured = true
         for event in events {
             do {
                 try client.startMonitoringEvent(with: event)
@@ -161,7 +267,11 @@ final class CoreWLANWiFiEventMonitor: WiFiEventMonitoring {
     }
 
     private func clear() {
+        delegateProxy?.invalidate()
+        delegateProxy = nil
         client.delegate = nil
+        guard isConfigured else { return }
+        isConfigured = false
         do {
             try client.stopMonitoringAllEvents()
         } catch {
@@ -209,7 +319,7 @@ final class SystemInternetSharingDetector: InternetSharingDetecting {
 }
 
 @MainActor
-final class WiFiMonitor: NSObject, WiFiMonitoring, CWEventDelegate {
+final class WiFiMonitor: NSObject, WiFiMonitoring, WiFiEventReceiving {
     private enum Lifecycle {
         case idle
         case running
@@ -232,10 +342,27 @@ final class WiFiMonitor: NSObject, WiFiMonitoring, CWEventDelegate {
     private let nameAuthorizer: any WiFiNameAuthorizing
     nonisolated(unsafe) private let eventMonitor: any WiFiEventMonitoring
     private let staleInterval: TimeInterval
+    /// How long a known-good RSSI stays usable while the interface is still
+    /// associated but a fresh `rssiValue()` read comes back invalid (0/absent).
+    private let rssiCacheInterval: TimeInterval
     private let now: () -> Date
     private let refreshDebounceInterval: Duration
     private let refreshDebounceSleep: @Sendable (Duration) async throws -> Void
+    private let eventMailbox = WiFiEventMailbox()
+    private var eventGeneration: UInt64 = 0
     private var scheduledRefreshTask: Task<Void, Never>?
+    private let invalidationRecoveryBackoff: [Duration]
+    private let invalidationRecoveryWindow: TimeInterval
+    private let invalidationRecoveryLimit: Int
+    private let invalidationRecoverySleep: @Sendable (Duration) async throws -> Void
+    private var invalidationRecoveryTask: Task<Void, Never>?
+    private var invalidationRecoveryAttemptID: UInt64 = 0
+    private(set) var invalidationRecoveryTaskCompletionCount: UInt64 = 0
+    private var invalidationRecoveryDates: [Date] = []
+    private var eventClientNeedsReplacement = false
+    private(set) var eventMonitoringSuspended = false
+    private let diagnosticsEnabled: Bool
+    private var lastDiagnosticsLog: Date?
     private var detailsVisible = true
     private let keepsNameAvailable: Bool
     private var readInFlight = false
@@ -247,6 +374,11 @@ final class WiFiMonitor: NSObject, WiFiMonitoring, CWEventDelegate {
     private var latestPath: NetworkPathSnapshot?
     private var lastValidStatus: WiFiStatus?
     private var lastValidDate: Date?
+    /// Last known-good signal strength for the current association. Reused (never
+    /// extended) while a read is momentarily invalid, and dropped whenever the
+    /// association changes so a previous network's strength is never shown.
+    private var cachedRSSI: Int?
+    private var cachedRSSIDate: Date?
     private var lastRecoveryAttempt: Date?
     private var isPersistentReadFailure = false
     /// Rebuilds performed while reads reported no interface at all, which is what
@@ -258,18 +390,42 @@ final class WiFiMonitor: NSObject, WiFiMonitoring, CWEventDelegate {
     private let noInterfaceRecoveryLimit: Int
     private var lifecycle = Lifecycle.idle
 
+    var eventDiagnosticsSnapshot: WiFiEventDiagnosticsSnapshot {
+        eventMailbox.diagnosticsSnapshot()
+    }
+
+    var hasPendingInvalidationRecovery: Bool {
+        invalidationRecoveryTask != nil
+    }
+
     init(
         statusReader: any WiFiStatusReadingProviding = CoreWLANStatusReader(),
         nameAuthorizer: any WiFiNameAuthorizing = CoreLocationWiFiNameAuthorizer(),
         eventMonitor: any WiFiEventMonitoring = CoreWLANWiFiEventMonitor(),
         keepsNameAvailable: Bool = false,
         staleInterval: TimeInterval = 30,
+        rssiCacheInterval: TimeInterval = 30,
         initialPath: NetworkPathSnapshot? = nil,
         now: @escaping () -> Date = Date.init,
         refreshDebounceInterval: Duration = .milliseconds(150),
         refreshDebounceSleep: @escaping @Sendable (Duration) async throws -> Void = {
             try await Task.sleep(for: $0)
         },
+        invalidationRecoveryBackoff: [Duration] = [
+            .seconds(1),
+            .seconds(2),
+            .seconds(5),
+            .seconds(15),
+            .seconds(30)
+        ],
+        invalidationRecoveryWindow: TimeInterval = 300,
+        invalidationRecoveryLimit: Int = 5,
+        invalidationRecoverySleep: @escaping @Sendable (Duration) async throws -> Void = {
+            try await Task.sleep(for: $0)
+        },
+        diagnosticsEnabled: Bool = ProcessInfo.processInfo.environment[
+            "STATUS_TRIO_WIFI_DIAGNOSTICS"
+        ] == "1",
         noInterfaceRecoveryLimit: Int = 3,
         readTimeout: Duration = .seconds(5),
         readTimeoutSleep: @escaping @Sendable (Duration) async throws -> Void = {
@@ -281,10 +437,18 @@ final class WiFiMonitor: NSObject, WiFiMonitoring, CWEventDelegate {
         self.eventMonitor = eventMonitor
         self.keepsNameAvailable = keepsNameAvailable
         self.staleInterval = staleInterval
+        self.rssiCacheInterval = rssiCacheInterval
         self.latestPath = initialPath
         self.now = now
         self.refreshDebounceInterval = refreshDebounceInterval
         self.refreshDebounceSleep = refreshDebounceSleep
+        self.invalidationRecoveryBackoff = invalidationRecoveryBackoff.isEmpty
+            ? [.zero]
+            : invalidationRecoveryBackoff
+        self.invalidationRecoveryWindow = invalidationRecoveryWindow
+        self.invalidationRecoveryLimit = max(1, invalidationRecoveryLimit)
+        self.invalidationRecoverySleep = invalidationRecoverySleep
+        self.diagnosticsEnabled = diagnosticsEnabled
         self.noInterfaceRecoveryLimit = noInterfaceRecoveryLimit
         readWatchdog = ReadWatchdog(
             baseTimeout: readTimeout,
@@ -301,6 +465,8 @@ final class WiFiMonitor: NSObject, WiFiMonitoring, CWEventDelegate {
 
     deinit {
         scheduledRefreshTask?.cancel()
+        invalidationRecoveryTask?.cancel()
+        eventMailbox.close()
         if lifecycle != .stopped {
             eventMonitor.stop()
             continuation.finish()
@@ -310,8 +476,14 @@ final class WiFiMonitor: NSObject, WiFiMonitoring, CWEventDelegate {
     func start() {
         guard lifecycle == .idle else { return }
         lifecycle = .running
+        eventClientNeedsReplacement = false
 
-        eventMonitor.start(delegate: self, events: Self.monitoredEvents)
+        let activation = activateNextEventGeneration()
+        eventMonitor.start(
+            receiver: self,
+            generation: activation.generation,
+            events: Self.monitoredEvents
+        )
         refresh()
     }
 
@@ -320,7 +492,9 @@ final class WiFiMonitor: NSObject, WiFiMonitoring, CWEventDelegate {
     func recover() {
         guard lifecycle == .running else { return }
         interfaceAbsentStreak = 0
-        restartMonitoring()
+        let wasSuspended = eventMonitoringSuspended
+        resetInvalidationRecoveryState()
+        restartMonitoring(recreateClient: wasSuspended)
     }
 
     @discardableResult
@@ -356,6 +530,8 @@ final class WiFiMonitor: NSObject, WiFiMonitoring, CWEventDelegate {
         lifecycle = .stopped
         scheduledRefreshTask?.cancel()
         scheduledRefreshTask = nil
+        invalidationRecoveryTask?.cancel()
+        invalidationRecoveryTask = nil
         readWatchdog.cancel()
         teardown()
     }
@@ -415,6 +591,8 @@ final class WiFiMonitor: NSObject, WiFiMonitoring, CWEventDelegate {
         interfaceAbsentStreak = 0
         lastRecoveryAttempt = nil
         isPersistentReadFailure = false
+        let currentDate = now()
+        resumeSuspendedEventMonitoringIfPossible(at: currentDate)
 
         let input = WiFiClassificationInput(
             powerOn: reading.powerOn,
@@ -429,66 +607,49 @@ final class WiFiMonitor: NSObject, WiFiMonitoring, CWEventDelegate {
         let state = WiFiClassifier.classify(input)
         publish(
             state,
-            rssi: normalizedRSSI(reading.rssi),
+            rssi: resolveRSSI(normalizedRSSI(reading.rssi), state: state, at: currentDate),
             ssid: (detailsVisible || keepsNameAvailable) && nameAccess == .authorized ? normalizedSSID(reading.ssid) : nil,
             nameAccess: nameAccess,
             band: detailsVisible && (state == .connected || state == .hotspot) ? reading.band : nil
         )
     }
 
-    nonisolated func clientConnectionInterrupted() {
+    nonisolated func receive(_ event: WiFiEventSignal, generation: UInt64) {
+        guard eventMailbox.enqueue(event, generation: generation) else { return }
         Task { @MainActor [weak self] in
-            guard let self, self.lifecycle == .running else { return }
-            self.scheduleRefresh()
+            self?.drainWiFiEvents()
         }
     }
 
-    nonisolated func clientConnectionInvalidated() {
-        Task { @MainActor [weak self] in
-            guard let self, self.lifecycle == .running else { return }
-            self.recover()
-            self.scheduleRefresh()
+    private func drainWiFiEvents() {
+        guard lifecycle == .running, let batch = eventMailbox.take() else { return }
+
+        if batch.associationChanged {
+            clearCachedRSSI()
+            readGeneration &+= 1
         }
+        if let rssi = batch.latestRSSI {
+            noteEventRSSI(rssi)
+        }
+        if batch.connectionInvalidated {
+            eventClientNeedsReplacement = true
+            scheduleInvalidationRecovery()
+            logWiFiDiagnosticsIfNeeded()
+            return
+        }
+
+        if batch.needsRefresh {
+            scheduleRefresh()
+        }
+        logWiFiDiagnosticsIfNeeded()
     }
 
-    nonisolated func powerStateDidChangeForWiFiInterface(withName interfaceName: String) {
-        Task { @MainActor [weak self] in
-            self?.scheduleRefresh()
-        }
-    }
-
-    nonisolated func ssidDidChangeForWiFiInterface(withName interfaceName: String) {
-        Task { @MainActor [weak self] in
-            self?.scheduleRefresh()
-        }
-    }
-
-    nonisolated func bssidDidChangeForWiFiInterface(withName interfaceName: String) {
-        Task { @MainActor [weak self] in
-            self?.scheduleRefresh()
-        }
-    }
-
-    nonisolated func linkDidChangeForWiFiInterface(withName interfaceName: String) {
-        Task { @MainActor [weak self] in
-            self?.scheduleRefresh()
-        }
-    }
-
-    nonisolated func linkQualityDidChangeForWiFiInterface(
-        withName interfaceName: String,
-        rssi: Int,
-        transmitRate: Double
-    ) {
-        Task { @MainActor [weak self] in
-            self?.scheduleRefresh()
-        }
-    }
-
-    nonisolated func modeDidChangeForWiFiInterface(withName interfaceName: String) {
-        Task { @MainActor [weak self] in
-            self?.scheduleRefresh()
-        }
+    /// Records a known-good signal strength delivered by a link-quality event so
+    /// a poll that momentarily returns an invalid value can still show a number.
+    private func noteEventRSSI(_ rssi: Int) {
+        guard rssi < 0 else { return }
+        cachedRSSI = rssi
+        cachedRSSIDate = now()
     }
 
     private func scheduleRefresh() {
@@ -515,10 +676,17 @@ final class WiFiMonitor: NSObject, WiFiMonitoring, CWEventDelegate {
     }
 
     private func teardown() {
+        invalidationRecoveryTask?.cancel()
+        invalidationRecoveryTask = nil
+        invalidationRecoveryDates.removeAll()
+        eventClientNeedsReplacement = false
+        eventMonitoringSuspended = false
+        eventMailbox.close()
         eventMonitor.stop()
         latestPath = nil
         lastValidStatus = nil
         lastValidDate = nil
+        clearCachedRSSI()
         lastRecoveryAttempt = nil
         isPersistentReadFailure = false
         continuation.finish()
@@ -531,6 +699,12 @@ final class WiFiMonitor: NSObject, WiFiMonitoring, CWEventDelegate {
         nameAccess: WiFiNameAccess,
         band: WiFiFrequencyBand? = nil
     ) {
+        // A non-associated state is a disconnect or radio-off; the cached signal
+        // belongs to a network that is no longer current.
+        if !state.isNetworkAssociated {
+            clearCachedRSSI()
+        }
+
         let candidate = WiFiStatus(
             state: state,
             rssi: rssi,
@@ -580,7 +754,12 @@ final class WiFiMonitor: NSObject, WiFiMonitoring, CWEventDelegate {
         // `noInterfaceRecoveryLimit` rebuilds whatever the read cadence. The gate
         // also absorbs the fix-up read a rebuild triggers, so a rebuild can never
         // re-trigger itself.
-        guard interfaceAbsentStreak < noInterfaceRecoveryLimit else { return }
+        guard
+            invalidationRecoveryTask == nil,
+            !eventClientNeedsReplacement,
+            !eventMonitoringSuspended,
+            interfaceAbsentStreak < noInterfaceRecoveryLimit
+        else { return }
         if
             let lastRecoveryAttempt,
             date.timeIntervalSince(lastRecoveryAttempt) < staleInterval
@@ -589,14 +768,199 @@ final class WiFiMonitor: NSObject, WiFiMonitoring, CWEventDelegate {
         }
 
         interfaceAbsentStreak += 1
-        restartMonitoring()
+        restartMonitoring(recreateClient: false)
     }
 
-    private func restartMonitoring() {
+    private func scheduleInvalidationRecovery() {
+        guard lifecycle == .running else { return }
+        scheduleRefresh()
+
+        guard invalidationRecoveryTask == nil, !eventMonitoringSuspended else {
+            return
+        }
+
+        let currentDate = now()
+        pruneInvalidationRecoveryDates(at: currentDate)
+        guard invalidationRecoveryDates.count < invalidationRecoveryLimit else {
+            suspendEventMonitoring()
+            return
+        }
+
+        invalidationRecoveryDates.append(currentDate)
+        let delayIndex = min(
+            invalidationRecoveryDates.count - 1,
+            invalidationRecoveryBackoff.count - 1
+        )
+        let delay = invalidationRecoveryBackoff[delayIndex]
+        let sleep = invalidationRecoverySleep
+        invalidationRecoveryAttemptID &+= 1
+        let attemptID = invalidationRecoveryAttemptID
+        invalidationRecoveryTask = Task { @MainActor [weak self] in
+            do {
+                try await sleep(delay)
+            } catch {
+                self?.finishInvalidationRecoveryTask(attemptID)
+                return
+            }
+
+            guard
+                !Task.isCancelled,
+                let self,
+                self.lifecycle == .running,
+                !self.eventMonitoringSuspended
+            else {
+                self?.finishInvalidationRecoveryTask(attemptID)
+                return
+            }
+
+            self.finishInvalidationRecoveryTask(attemptID)
+            self.restartMonitoring(recreateClient: true)
+            self.scheduleRefresh()
+            self.logWiFiDiagnosticsIfNeeded(force: true)
+        }
+    }
+
+    private func suspendEventMonitoring() {
+        guard !eventMonitoringSuspended else { return }
+        eventMonitoringSuspended = true
+        invalidationRecoveryTask?.cancel()
+        invalidationRecoveryTask = nil
+        invalidationRecoveryAttemptID &+= 1
+        eventMonitor.stop()
+        wifiMonitorLogger.error(
+            "CoreWLAN invalidation recovery suspended after \(self.invalidationRecoveryLimit, privacy: .public) attempts in \(self.invalidationRecoveryWindow, privacy: .public) seconds"
+        )
+        logWiFiDiagnosticsIfNeeded(force: true)
+    }
+
+    private func resumeSuspendedEventMonitoringIfPossible(at date: Date) {
+        guard eventMonitoringSuspended else { return }
+
+        pruneInvalidationRecoveryDates(at: date)
+        guard invalidationRecoveryDates.count < invalidationRecoveryLimit else {
+            return
+        }
+
+        invalidationRecoveryDates.append(date)
+        eventMonitoringSuspended = false
+        restartMonitoring(recreateClient: true)
+        logWiFiDiagnosticsIfNeeded(force: true)
+    }
+
+    private func pruneInvalidationRecoveryDates(at date: Date) {
+        invalidationRecoveryDates.removeAll {
+            date.timeIntervalSince($0) >= invalidationRecoveryWindow
+        }
+    }
+
+    private func resetInvalidationRecoveryState() {
+        invalidationRecoveryTask?.cancel()
+        invalidationRecoveryTask = nil
+        invalidationRecoveryAttemptID &+= 1
+        invalidationRecoveryDates.removeAll()
+        eventMonitoringSuspended = false
+    }
+
+    private func finishInvalidationRecoveryTask(_ attemptID: UInt64) {
+        invalidationRecoveryTaskCompletionCount &+= 1
+        guard invalidationRecoveryAttemptID == attemptID else { return }
+        invalidationRecoveryTask = nil
+        invalidationRecoveryAttemptID &+= 1
+    }
+
+    private func restartMonitoring(recreateClient: Bool) {
         readGeneration &+= 1
         lastRecoveryAttempt = now()
-        eventMonitor.restart(delegate: self, events: Self.monitoredEvents)
-        scheduleRefresh()
+        // Retire callbacks before clearing the mailbox. The proxy keeps its lock
+        // through delivery, so this wait makes every accepted callback visible to
+        // the activation below; none can be lost behind a reused invalid client.
+        eventMonitor.prepareForRestart()
+        let activation = activateNextEventGeneration()
+        if activation.pendingBatch?.associationChanged == true {
+            clearCachedRSSI()
+        }
+        if let rssi = activation.pendingBatch?.latestRSSI {
+            noteEventRSSI(rssi)
+        }
+        let shouldRecreateClient =
+            recreateClient ||
+            eventClientNeedsReplacement ||
+            activation.pendingBatch?.connectionInvalidated == true
+        if shouldRecreateClient {
+            eventClientNeedsReplacement = false
+        }
+        eventMonitor.restart(
+            receiver: self,
+            generation: activation.generation,
+            events: Self.monitoredEvents,
+            recreateClient: shouldRecreateClient
+        )
+        if activation.pendingBatch?.needsRefresh == true {
+            scheduleRefresh()
+        }
+    }
+
+    private func activateNextEventGeneration() -> (
+        generation: UInt64,
+        pendingBatch: WiFiEventBatch?
+    ) {
+        eventGeneration &+= 1
+        let generation = eventGeneration
+        let pendingBatch = eventMailbox.activate(generation: generation)
+        return (generation, pendingBatch)
+    }
+
+    private func logWiFiDiagnosticsIfNeeded(force: Bool = false) {
+        guard diagnosticsEnabled else { return }
+
+        let currentDate = now()
+        if
+            !force,
+            let lastDiagnosticsLog,
+            currentDate.timeIntervalSince(lastDiagnosticsLog) < 5
+        {
+            return
+        }
+        lastDiagnosticsLog = currentDate
+
+        let snapshot = eventDiagnosticsSnapshot
+        let counts = snapshot.counts
+        wifiMonitorLogger.notice(
+            "CoreWLAN callbacks generation=\(snapshot.activeGeneration, privacy: .public) interrupted=\(counts.connectionInterrupted, privacy: .public) invalidated=\(counts.connectionInvalidated, privacy: .public) power=\(counts.powerChanged, privacy: .public) ssid=\(counts.ssidChanged, privacy: .public) bssid=\(counts.bssidChanged, privacy: .public) link=\(counts.linkChanged, privacy: .public) quality=\(counts.linkQualityChanged, privacy: .public) mode=\(counts.modeChanged, privacy: .public) batches=\(snapshot.deliveredBatches, privacy: .public) max-pending=\(snapshot.maximumPendingSignals, privacy: .public) replacements=\(self.invalidationRecoveryDates.count, privacy: .public) suspended=\(self.eventMonitoringSuspended, privacy: .public)"
+        )
+    }
+
+    /// Resolves the signal strength to publish for an associated interface.
+    ///
+    /// A fresh valid reading wins and refreshes the cache. When the read is
+    /// invalid (`rssiValue()` returns 0/absent while still associated, which is
+    /// what issue #110 sees intermittently) the last known-good value is reused
+    /// unchanged for up to `rssiCacheInterval`. Reuse never extends that window,
+    /// and the cache is dropped on any association change, so a stale value
+    /// cannot survive into a different network.
+    private func resolveRSSI(_ raw: Int?, state: WiFiState, at date: Date) -> Int? {
+        guard state.isNetworkAssociated else { return raw }
+
+        if let raw {
+            cachedRSSI = raw
+            cachedRSSIDate = date
+            return raw
+        }
+
+        if
+            let cachedRSSI,
+            let cachedRSSIDate,
+            date.timeIntervalSince(cachedRSSIDate) <= rssiCacheInterval
+        {
+            return cachedRSSI
+        }
+
+        return nil
+    }
+
+    private func clearCachedRSSI() {
+        cachedRSSI = nil
+        cachedRSSIDate = nil
     }
 
     private func normalizedRSSI(_ rssi: Int?) -> Int? {

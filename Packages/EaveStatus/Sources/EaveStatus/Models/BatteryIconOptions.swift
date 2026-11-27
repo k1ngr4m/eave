@@ -14,6 +14,11 @@ struct BatteryIconOptions: Equatable, Hashable, Sendable {
     let showsChargingIndicator: Bool
     let showsChargingEffect: Bool
     let showsChargingBoltHeartbeat: Bool
+    /// When the top gap shows content (bolt, plug or percentage), draw the arc so
+    /// the left visible half carries 0–50% and the right visible half carries
+    /// 50–100%, instead of letting the gap absorb progress (#205). Off by
+    /// default so the historical "gap consumes progress" look is preserved.
+    let splitGapProgress: Bool
     let usesStatusColors: Bool
     let showsPercentageWhenConnected: Bool
     let criticalThreshold: Int
@@ -64,6 +69,7 @@ struct BatteryIconOptions: Equatable, Hashable, Sendable {
         showsChargingIndicator: Bool = true,
         showsChargingEffect: Bool = true,
         showsChargingBoltHeartbeat: Bool = true,
+        splitGapProgress: Bool = false,
         usesStatusColors: Bool = true,
         criticalThreshold: Int = 20,
         showsPercentageWhenConnected: Bool = false,
@@ -81,6 +87,7 @@ struct BatteryIconOptions: Equatable, Hashable, Sendable {
         self.showsChargingIndicator = showsChargingIndicator
         self.showsChargingEffect = showsChargingEffect
         self.showsChargingBoltHeartbeat = showsChargingBoltHeartbeat
+        self.splitGapProgress = splitGapProgress
         self.usesStatusColors = usesStatusColors
         self.showsPercentageWhenConnected = showsPercentageWhenConnected
         self.criticalThreshold = min(100, max(0, criticalThreshold))

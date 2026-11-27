@@ -9,9 +9,13 @@ final class StatusPanelActions {
     private let inputDevices: () -> [AudioInputDevice]
     private let selectInputDevice: (AudioInputDevice) -> Void
     private let setVolumeCommand: (Double) -> Void
+    private let beginVolumeCommand: () -> Void
     private let finishVolumeCommand: () -> Void
+    private let setBrightnessCommand: (String, Double) -> Void
+    private let finishBrightnessCommand: (String) -> Void
+    private let beginBrightnessCommand: (String) -> Void
     private let toggleMuteCommand: () -> Void
-    private let setInputScalarCommand: (Double) -> Void
+    private let setInputScalarCommand: (Double, UUID) -> Void
     private let toggleInputMuteCommand: () -> Void
     private let outputPreferences: () -> AudioOutputListPreferences
     private let bluetoothDevices: () -> [BluetoothDevice]
@@ -19,6 +23,7 @@ final class StatusPanelActions {
     private let refreshBluetoothCommand: () -> Void
     private let requestBluetoothAuthorizationCommand: () -> Void
     private let openBluetoothPermissionSettingsCommand: () -> Void
+    private let setBluetoothPowerCommand: (Bool) -> Void
     private let performBluetoothActionCommand: (BluetoothDevice) -> Void
     private let requestDisconnectCommand: (BluetoothDevice) -> Void
     private let disconnectConfirmationAddress: () -> String?
@@ -33,6 +38,7 @@ final class StatusPanelActions {
     private let batteryStatus: () -> BatteryStatus
     private let activateBatteryDetails: (BatteryPowerState) -> Void
     private let closeBatteryDetails: () -> Void
+    private let requestChargeToFullNowCommand: () -> Void
     private let wifiNameAccess: () -> WiFiNameAccess
     private let activateWiFiDetails: (WiFiNameAccess) -> Void
     private let closeWiFiDetails: () -> Void
@@ -45,6 +51,7 @@ final class StatusPanelActions {
     private let refreshVolumeListeningModes: () -> Void
     private let stopVolumeListeningModes: () -> Void
     private let selectInputSourceCommand: (String) -> Void
+    private let setVPNPowerCommand: (Bool) -> Void
 
     private static let summaryBatteryLevelsToken = "bluetooth.summary"
     private static let nearbyBatteryDevicesToken = "bluetooth.summary.nearbyBatteryDevices"
@@ -61,9 +68,13 @@ final class StatusPanelActions {
         inputDevices: @escaping () -> [AudioInputDevice] = { [] },
         selectInput: @escaping (AudioInputDevice) -> Void = { _ in },
         setVolume: @escaping (Double) -> Void = { _ in },
+        beginVolumeAdjustment: @escaping () -> Void = {},
         finishVolumeAdjustment: @escaping () -> Void = {},
+        setBrightness: @escaping (String, Double) -> Void = { _, _ in },
+        finishBrightnessAdjustment: @escaping (String) -> Void = { _ in },
+        beginBrightnessAdjustment: @escaping (String) -> Void = { _ in },
         toggleMute: @escaping () -> Void = {},
-        setInputScalar: @escaping (Double) -> Void = { _ in },
+        setInputScalar: @escaping (Double, UUID) -> Void = { _, _ in },
         toggleInputMute: @escaping () -> Void = {},
         outputPreferences: @escaping () -> AudioOutputListPreferences = { .default },
         bluetoothDevices: @escaping () -> [BluetoothDevice] = { [] },
@@ -71,6 +82,7 @@ final class StatusPanelActions {
         refreshBluetooth: @escaping () -> Void = {},
         requestBluetoothAuthorization: @escaping () -> Void = {},
         openBluetoothPermissionSettings: @escaping () -> Void = {},
+        setBluetoothPower: @escaping (Bool) -> Void = { _ in },
         performBluetoothAction: @escaping (BluetoothDevice) -> Void = { _ in },
         requestDisconnect: @escaping (BluetoothDevice) -> Void = { _ in },
         disconnectConfirmationAddress: @escaping () -> String? = { nil },
@@ -85,10 +97,12 @@ final class StatusPanelActions {
         batteryStatus: @escaping () -> BatteryStatus = { .placeholder },
         activateBatteryDetails: @escaping (BatteryPowerState) -> Void = { _ in },
         closeBatteryDetails: @escaping () -> Void = {},
+        requestChargeToFullNow: @escaping () -> Void = {},
         wifiNameAccess: @escaping () -> WiFiNameAccess = { .notDetermined },
         activateWiFiDetails: @escaping (WiFiNameAccess) -> Void = { _ in },
         closeWiFiDetails: @escaping () -> Void = {},
         setWiFiPower: @escaping (Bool) -> Void = { _ in },
+        setVPNPower: @escaping (Bool) -> Void = { _ in },
         refreshWiFi: @escaping (WiFiNameAccess) -> Void = { _ in },
         openWiredDetails: @escaping () -> Void = {},
         closeWiredDetails: @escaping () -> Void = {},
@@ -103,7 +117,11 @@ final class StatusPanelActions {
         self.inputDevices = inputDevices
         self.selectInputDevice = selectInput
         self.setVolumeCommand = setVolume
+        self.beginVolumeCommand = beginVolumeAdjustment
         self.finishVolumeCommand = finishVolumeAdjustment
+        self.setBrightnessCommand = setBrightness
+        self.finishBrightnessCommand = finishBrightnessAdjustment
+        self.beginBrightnessCommand = beginBrightnessAdjustment
         self.toggleMuteCommand = toggleMute
         self.setInputScalarCommand = setInputScalar
         self.toggleInputMuteCommand = toggleInputMute
@@ -113,6 +131,7 @@ final class StatusPanelActions {
         self.refreshBluetoothCommand = refreshBluetooth
         self.requestBluetoothAuthorizationCommand = requestBluetoothAuthorization
         self.openBluetoothPermissionSettingsCommand = openBluetoothPermissionSettings
+        self.setBluetoothPowerCommand = setBluetoothPower
         self.performBluetoothActionCommand = performBluetoothAction
         self.requestDisconnectCommand = requestDisconnect
         self.disconnectConfirmationAddress = disconnectConfirmationAddress
@@ -127,6 +146,7 @@ final class StatusPanelActions {
         self.batteryStatus = batteryStatus
         self.activateBatteryDetails = activateBatteryDetails
         self.closeBatteryDetails = closeBatteryDetails
+        self.requestChargeToFullNowCommand = requestChargeToFullNow
         self.wifiNameAccess = wifiNameAccess
         self.activateWiFiDetails = activateWiFiDetails
         self.closeWiFiDetails = closeWiFiDetails
@@ -139,12 +159,14 @@ final class StatusPanelActions {
         self.refreshVolumeListeningModes = refreshVolumeListeningModes
         self.stopVolumeListeningModes = stopVolumeListeningModes
         self.selectInputSourceCommand = selectInputSource
+        self.setVPNPowerCommand = setVPNPower
     }
 
     convenience init(
         store: SystemStatusStore,
         settings: SettingsStore,
-        inputSourceController: InputSourceController? = nil
+        inputSourceController: InputSourceController? = nil,
+        chargeToFullNow: ChargeToFullNowController? = nil
     ) {
         self.init(
             outputDevices: { store.liveVolume.outputDevices },
@@ -152,21 +174,23 @@ final class StatusPanelActions {
             inputDevices: { store.liveInput.devices },
             selectInput: { device in store.selectInputDevice(device.id) },
             setVolume: { scalar in store.setVolume(scalar) },
+            beginVolumeAdjustment: { store.beginVolumeAdjustment() },
             finishVolumeAdjustment: { store.finishVolumeAdjustment() },
+            setBrightness: { id, scalar in store.setBrightness(scalar, forDisplayID: id) },
+            finishBrightnessAdjustment: { id in store.finishBrightnessAdjustment(displayID: id) },
+            beginBrightnessAdjustment: { id in store.beginBrightnessAdjustment(displayID: id) },
             toggleMute: { store.toggleMute() },
-            setInputScalar: { scalar in store.setInputScalar(scalar) },
+            setInputScalar: { scalar, requestID in store.setInputScalar(scalar, requestID: requestID) },
             toggleInputMute: { store.toggleInputMute() },
-            outputPreferences: {
-                AudioOutputListPreferences(
-                    order: settings.outputDeviceOrder,
-                    visibleLimit: settings.visibleOutputDeviceLimit
-                )
-            },
+            outputPreferences: { settings.outputDeviceListPreferences },
             bluetoothDevices: { store.bluetoothDevices.devices },
             bluetoothAvailability: { store.bluetoothDevices.availability },
             refreshBluetooth: { store.bluetoothDevices.refreshFromUser() },
             requestBluetoothAuthorization: { store.requestBluetoothAuthorization() },
             openBluetoothPermissionSettings: { store.openBluetoothPermissionSettings() },
+            setBluetoothPower: { enabled in
+                Task { await store.setBluetoothPower(enabled) }
+            },
             performBluetoothAction: { store.bluetoothDevices.performDeviceAction(for: $0) },
             requestDisconnect: { store.bluetoothDevices.requestDisconnectConfirmation(for: $0) },
             disconnectConfirmationAddress: { store.bluetoothDevices.pendingDisconnectConfirmation },
@@ -175,15 +199,31 @@ final class StatusPanelActions {
             releaseBatteryLevels: { store.bluetoothDevices.releaseBatteryLevels($0) },
             requestNearbyBatteryDevices: { store.bluetoothDevices.requestNearbyBatteryDevices($0) },
             releaseNearbyBatteryDevices: { store.bluetoothDevices.releaseNearbyBatteryDevices($0, keepingResults: $1) },
-            setListeningMode: { store.bluetoothListeningModes.setMode($0, forAddress: $1) },
-            listeningModePresentations: { store.bluetoothListeningModes.presentations },
+            setListeningMode: { mode, address in
+                guard settings.showsBluetoothListeningMode else { return }
+                store.bluetoothListeningModes.setMode(mode, forAddress: address)
+            },
+            listeningModePresentations: {
+                store.bluetoothListeningModes.presentations
+            },
+            // Eave: only real devices feed the listening-mode rows; the upstream
+            // layout-showcase preview devices are not used.
+            listeningModeDevices: { store.bluetoothDevices.devices },
             batteryStatus: { store.popupSnapshot.battery },
-            activateBatteryDetails: { store.activateBatteryDetails(state: $0) },
+            activateBatteryDetails: {
+                store.batteryDetails.configure(options: settings.batteryPowerDisplayOptions,
+                    showsHighEnergyApps: settings.showsHighEnergyApps)
+                store.activateBatteryDetails(state: $0)
+            },
             closeBatteryDetails: { store.closeBatteryDetails() },
+            requestChargeToFullNow: {
+                chargeToFullNow?.performPrimaryAction()
+            },
             wifiNameAccess: { store.popupSnapshot.wifi.nameAccess },
             activateWiFiDetails: { store.wifiNetworks.activate(nameAccess: $0) },
             closeWiFiDetails: { store.wifiNetworks.deactivate() },
-            setWiFiPower: { store.wifiNetworks.setPower($0) },
+            setWiFiPower: { store.setWiFiPower($0) },
+            setVPNPower: { store.setVPNPower($0) },
             refreshWiFi: { store.wifiNetworks.refreshNow(nameAccess: $0) },
             openWiredDetails: { store.activatePrimaryLinkPanel() },
             closeWiredDetails: { store.closePrimaryLinkPanel() },
@@ -191,6 +231,16 @@ final class StatusPanelActions {
             releaseBluetoothSummary: { store.bluetoothDevices.releaseVisibleSurface(BluetoothDeviceController.bluetoothSummarySurfaceToken) },
             refreshVolumeListeningModes: {
                 guard store.isPopoverVisible, settings.enabledPopupSections.contains(.volume) else { return }
+                // The real listening-mode master switch is off: stop discovery,
+                // drop every presentation and clear parked HUAWEI/SPP device
+                // state so no controls are presented anywhere. Re-enabling it
+                // reruns this same refresh path to rediscover live devices.
+                guard settings.showsBluetoothListeningMode else {
+                    // Master switch off: release the kept-alive Redmi control
+                    // sessions too, not just the panel-scoped state.
+                    store.bluetoothListeningModes.shutdown()
+                    return
+                }
                 store.bluetoothListeningModes.refresh(devices: store.bluetoothDevices.devices)
             },
             stopVolumeListeningModes: { store.bluetoothListeningModes.stop() },
@@ -205,8 +255,27 @@ final class StatusPanelActions {
         setVolumeCommand(min(1, max(0, scalar)))
     }
 
+    func beginVolumeAdjustment() {
+        beginVolumeCommand()
+    }
+
     func finishVolumeAdjustment() {
         finishVolumeCommand()
+    }
+
+    func setBrightness(_ scalar: Double, forDisplayID displayID: String) {
+        guard scalar.isFinite, !displayID.isEmpty else { return }
+        setBrightnessCommand(displayID, min(1, max(0, scalar)))
+    }
+
+    func beginBrightnessAdjustment(displayID: String) {
+        guard !displayID.isEmpty else { return }
+        beginBrightnessCommand(displayID)
+    }
+
+    func finishBrightnessAdjustment(displayID: String) {
+        guard !displayID.isEmpty else { return }
+        finishBrightnessCommand(displayID)
     }
 
     func toggleMute() {
@@ -220,9 +289,9 @@ final class StatusPanelActions {
         selectOutputDevice(device)
     }
 
-    func setInputScalar(_ scalar: Double) {
+    func setInputScalar(_ scalar: Double, requestID: UUID = UUID()) {
         guard scalar.isFinite else { return }
-        setInputScalarCommand(min(1, max(0, scalar)))
+        setInputScalarCommand(min(1, max(0, scalar)), requestID)
     }
 
     func toggleInputMute() {
@@ -239,6 +308,11 @@ final class StatusPanelActions {
     func refreshBluetooth() { refreshBluetoothCommand() }
     func requestBluetoothAuthorization() { requestBluetoothAuthorizationCommand() }
     func openBluetoothPermissionSettings() { openBluetoothPermissionSettingsCommand() }
+    func setBluetoothPower(_ enabled: Bool) { setBluetoothPowerCommand(enabled) }
+
+    func bluetoothPowerNeedsConfirmation(_ enabled: Bool) -> Bool {
+        !enabled && BluetoothRadioPowerPolicy.requiresConfirmation(beforeTurningOff: bluetoothDevices())
+    }
     func selectInputSource(_ id: String) { selectInputSourceCommand(id) }
 
     func performBluetoothAction(address: String) {
@@ -312,6 +386,7 @@ final class StatusPanelActions {
 
     func batteryDetailsAppeared() { activateBatteryDetails(BatteryPowerState(batteryStatus())) }
     func batteryDetailsClosed() { closeBatteryDetails() }
+    func requestChargeToFullNow() { requestChargeToFullNowCommand() }
     func wifiDetailsOpened() { activateWiFiDetails(wifiNameAccess()) }
     func wifiDetailsClosed() { closeWiFiDetails() }
     func wiredDetailsOpened() { openWiredDetails() }
@@ -326,11 +401,14 @@ final class StatusPanelActions {
 
     func volumeListAppeared() { refreshVolumeListeningModes() }
 
-    /// Called by the list task when connected-device membership or preview
-    /// configuration changes; listening-mode discovery has no timer.
+    /// Called by the visible summary task on reopen, output-route changes, or
+    /// device/preview changes. The controller owns finite readiness retries.
     func volumeListChanged() { refreshVolumeListeningModes() }
     func volumeListDisappeared() { stopVolumeListeningModes() }
     func setWiFiPower(_ enabled: Bool) { setWiFiPowerCommand(enabled) }
+
+    func setVPNPower(_ enabled: Bool) { setVPNPowerCommand(enabled) }
+
     func refreshWiFi() { refreshWiFiCommand(wifiNameAccess()) }
     private func bluetoothDevice(address: String) -> BluetoothDevice? {
         let key = BluetoothBatteryReader.normalizedAddress(address)

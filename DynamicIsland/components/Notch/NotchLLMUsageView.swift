@@ -119,7 +119,7 @@ struct NotchLLMUsageView: View {
             if provider == .antigravity {
                 antigravitySuccess(snap)
             } else if snap.sessionLimit == nil && snap.weekLimit == nil {
-                if provider != .cursor {
+                if provider != .cursor || snap.hasLocalUsage {
                     localUsage(snap, compact: false)
                 }
                 Text("quota unavailable").font(.caption2).foregroundStyle(.secondary.opacity(0.7))
@@ -127,6 +127,9 @@ struct NotchLLMUsageView: View {
                 if provider == .cursor {
                     if let limit = snap.sessionLimit { quotaGauge("Cursor Models", limit) }
                     if let limit = snap.weekLimit { quotaGauge("Other Models", limit) }
+                    // Cursor's local transcripts are read independently of the
+                    // quota, so they show beside the gauges whenever they exist.
+                    if snap.hasLocalUsage { localUsage(snap, compact: true) }
                 } else {
                     if let limit = snap.sessionLimit { quotaGauge("Session", limit) }
                     if let limit = snap.weekLimit { quotaGauge("Week", limit) }

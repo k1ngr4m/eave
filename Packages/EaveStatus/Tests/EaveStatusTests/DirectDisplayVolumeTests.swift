@@ -148,7 +148,8 @@ private final class DirectDisplayStatusReader: AudioStatusReadingProviding {
 private final class DirectDisplayEventMonitor: VolumeEventMonitoring {
     var routeChanged: (@MainActor @Sendable () -> Void)?
     func start(onDefaultDeviceChange: @escaping @MainActor @Sendable () -> Void,
-               onVolumeChange: @escaping @MainActor @Sendable () -> Void) {
+               onVolumeChange: @escaping @MainActor @Sendable () -> Void,
+               onDeviceListChange: @escaping @MainActor @Sendable () -> Void) {
         routeChanged = onDefaultDeviceChange
     }
     func reconcile() {}

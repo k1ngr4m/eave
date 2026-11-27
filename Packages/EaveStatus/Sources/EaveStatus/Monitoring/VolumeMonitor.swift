@@ -520,7 +520,8 @@ final class CoreAudioVolumeReader: VolumeReadingProviding {
 protocol VolumeEventMonitoring: AnyObject {
     func start(
         onDefaultDeviceChange: @escaping @MainActor @Sendable () -> Void,
-        onVolumeChange: @escaping @MainActor @Sendable () -> Void
+        onVolumeChange: @escaping @MainActor @Sendable () -> Void,
+        onDeviceListChange: @escaping @MainActor @Sendable () -> Void
     )
     func reconcile()
     func recover()
@@ -545,11 +546,14 @@ final class CoreAudioVolumeEventMonitor: VolumeEventMonitoring {
     nonisolated(unsafe) private let client: any CoreAudioClient
     private let callbackQueue: DispatchQueue?
     nonisolated(unsafe) private var defaultDeviceRegistration: ListenerRegistration?
+    nonisolated(unsafe) private var deviceListRegistration: ListenerRegistration?
     nonisolated(unsafe) private var deviceRegistrations: [ListenerRegistration] = []
+    private var deviceListRegistrationFailed = false
     private var registeredDeviceID: AudioDeviceID?
     private var deviceNeedsReconciliation = true
     private var onDefaultDeviceChange: (@MainActor @Sendable () -> Void)?
     private var onVolumeChange: (@MainActor @Sendable () -> Void)?
+    private var onDeviceListChange: (@MainActor @Sendable () -> Void)?
     private var isStarted = false
     private var isStopped = false
 
@@ -565,6 +569,9 @@ final class CoreAudioVolumeEventMonitor: VolumeEventMonitoring {
         if let defaultDeviceRegistration {
             Self.unregister(defaultDeviceRegistration, client: client)
         }
+        if let deviceListRegistration {
+            Self.unregister(deviceListRegistration, client: client)
+        }
         for registration in deviceRegistrations {
             Self.unregister(registration, client: client)
         }
@@ -572,12 +579,14 @@ final class CoreAudioVolumeEventMonitor: VolumeEventMonitoring {
 
     func start(
         onDefaultDeviceChange: @escaping @MainActor @Sendable () -> Void,
-        onVolumeChange: @escaping @MainActor @Sendable () -> Void
+        onVolumeChange: @escaping @MainActor @Sendable () -> Void,
+        onDeviceListChange: @escaping @MainActor @Sendable () -> Void = {}
     ) {
         guard !isStarted, !isStopped else { return }
         isStarted = true
         self.onDefaultDeviceChange = onDefaultDeviceChange
         self.onVolumeChange = onVolumeChange
+        self.onDeviceListChange = onDeviceListChange
         deviceNeedsReconciliation = true
         reconcile()
     }
@@ -586,6 +595,7 @@ final class CoreAudioVolumeEventMonitor: VolumeEventMonitoring {
         guard isStarted, !isStopped else { return }
 
         reconcileDefaultDeviceListener()
+        reconcileDeviceListListener()
 
         let currentDeviceID = client.validDefaultOutputDevice()
         if deviceNeedsReconciliation || currentDeviceID != registeredDeviceID {
@@ -615,6 +625,7 @@ final class CoreAudioVolumeEventMonitor: VolumeEventMonitoring {
         deviceNeedsReconciliation = true
         onDefaultDeviceChange = nil
         onVolumeChange = nil
+        onDeviceListChange = nil
     }
 
     private func reconcileDefaultDeviceListener() {
@@ -630,10 +641,33 @@ final class CoreAudioVolumeEventMonitor: VolumeEventMonitoring {
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
-        defaultDeviceRegistration = addDefaultDeviceListener(
+        defaultDeviceRegistration = addSystemListener(
             address: address,
             block: block
         )
+    }
+
+    private func reconcileDeviceListListener() {
+        guard deviceListRegistration == nil else { return }
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            Task { @MainActor [weak self] in self?.deviceListDidChange() }
+        }
+        let address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        deviceListRegistration = addSystemListener(address: address, block: block)
+        guard deviceListRegistration != nil else {
+            deviceListRegistrationFailed = true
+            return
+        }
+        if deviceListRegistrationFailed {
+            // Changes during the registration gap had no notification. Catch up
+            // after reconcile returns, using the normal coalesced refresh path.
+            deviceListRegistrationFailed = false
+            Task { @MainActor [weak self] in self?.deviceListDidChange() }
+        }
     }
 
     private func reconcileDeviceListeners(for deviceID: AudioDeviceID) {
@@ -738,7 +772,12 @@ final class CoreAudioVolumeEventMonitor: VolumeEventMonitoring {
         onVolumeChange?()
     }
 
-    private func addDefaultDeviceListener(
+    private func deviceListDidChange() {
+        guard isStarted, !isStopped else { return }
+        onDeviceListChange?()
+    }
+
+    private func addSystemListener(
         address: AudioObjectPropertyAddress,
         block: @escaping AudioObjectPropertyListenerBlock
     ) -> ListenerRegistration? {
@@ -751,7 +790,7 @@ final class CoreAudioVolumeEventMonitor: VolumeEventMonitoring {
         )
         if status != noErr {
             volumeMonitorLogger.error(
-                "Failed to add CoreAudio default-device listener for selector \(address.mSelector, privacy: .public), element \(address.mElement, privacy: .public): OSStatus \(status, privacy: .public)"
+                "Failed to add CoreAudio system listener for selector \(address.mSelector, privacy: .public), element \(address.mElement, privacy: .public): OSStatus \(status, privacy: .public)"
             )
             return nil
         }
@@ -798,6 +837,10 @@ final class CoreAudioVolumeEventMonitor: VolumeEventMonitoring {
             removeListener(defaultDeviceRegistration)
             self.defaultDeviceRegistration = nil
         }
+        if let deviceListRegistration {
+            removeListener(deviceListRegistration)
+            self.deviceListRegistration = nil
+        }
         removeDeviceListeners()
     }
 
@@ -830,20 +873,81 @@ final class CoreAudioVolumeEventMonitor: VolumeEventMonitoring {
     }
 }
 
+/// Carries a main-actor value into the queue hop used by `deinit`, where no
+/// isolation is available to prove the hand-off.
+private final class MainActorBox<Value>: @unchecked Sendable {
+    let value: Value
+
+    init(_ value: Value) {
+        self.value = value
+    }
+}
+
 @MainActor
 final class VolumeMonitor: VolumeMonitoring, VolumeControlling {
+    static let defaultDDCReadWatchdog: Duration = .seconds(2)
+
     private enum Lifecycle {
         case idle
         case running
         case stopped
     }
 
+    private enum ExternalBackend: Equatable {
+        case unresolved
+        case none
+        case native
+        case directDDC
+        case betterDisplay
+        /// Eave: a route whose volume the host app controls over DDC. Writes go
+        /// through the host's single volume owner, exactly like a native route.
+        case hostDirectDisplay
+    }
+
+    private struct ExternalVolumeTransitionKey: Equatable {
+        let backend: ExternalBackend
+        let outputID: AudioDeviceID?
+        let outputUID: String?
+        let betterDisplayUUID: String?
+        let canSetVolume: Bool
+        let hasScalar: Bool
+    }
+
     let updates: AsyncStream<VolumeStatus>
+    var betterDisplayCatalogUpdates: AsyncStream<BetterDisplayCatalogUpdate> {
+        betterDisplayCoordinator.catalogUpdates
+    }
     private let continuation: AsyncStream<VolumeStatus>.Continuation
     private let statusReader: any AudioStatusReadingProviding
     private let appleBluetoothAudioDiagnosticReporter: AppleBluetoothAudioDiagnosticReporter
-    private let eventMonitor: any VolumeEventMonitoring
+    /// `nonisolated(unsafe)` so the nonisolated `deinit` can hand its teardown
+    /// to the main queue; every other access is on the main actor.
+    nonisolated(unsafe) private let eventMonitor: any VolumeEventMonitoring
     private let outputController: (any AudioOutputControlling)?
+    private let ddcTransport: any DDCVolumeTransport
+    private let suppliedDDCCoordinator: DDCVolumeCoordinator?
+    private let ddcReadWatchdog: Duration
+    private let ddcWatchdogSleep: DDCVolumeCoordinator.WatchdogSleep
+    private let onDDCWatchdogTimeout: DDCVolumeCoordinator.WatchdogTimeoutHandler
+    private let suppliedBetterDisplayClient: (any BetterDisplayRequesting)?
+    private let betterDisplaySleep: @Sendable (Duration) async throws -> Void
+    private let betterDisplayReadFramebuffers: @Sendable () async -> [BetterDisplayFramebufferIdentity]
+    private lazy var ddcCoordinator = suppliedDDCCoordinator
+        ?? DDCVolumeCoordinator(
+            transport: ddcTransport,
+            readWatchdog: ddcReadWatchdog,
+            watchdogSleep: ddcWatchdogSleep,
+            onWatchdogTimeout: onDDCWatchdogTimeout
+        ) { [weak self] update in
+            self?.receiveDDCUpdate(update)
+        }
+    private lazy var betterDisplayCoordinator = BetterDisplayVolumeCoordinator(
+        client: suppliedBetterDisplayClient ?? BetterDisplayIntegrationClient(),
+        sleep: betterDisplaySleep,
+        readFramebuffers: betterDisplayReadFramebuffers
+    ) { [weak self] update in
+        self?.receiveBetterDisplayUpdate(update)
+    }
     private let refreshDebounceInterval: Duration
     private let refreshDebounceSleep: @Sendable (Duration) async throws -> Void
     private var scheduledRefreshTask: Task<Void, Never>?
@@ -858,12 +962,49 @@ final class VolumeMonitor: VolumeMonitoring, VolumeControlling {
     private var readToken: UInt64 = 0
     private let readWatchdog: ReadWatchdog
     private var lifecycle = Lifecycle.idle
+    /// `nonisolated(unsafe)` so the nonisolated `deinit` can drop it: the token
+    /// is only written on the main actor, and removal from NotificationCenter is
+    /// thread-safe.
+    nonisolated(unsafe) private var screenObserver: NSObjectProtocol?
+    private var selectedDDCOutputID: AudioDeviceID?
+    private var selectedDDCUID: String?
+    private var ddcStatusGeneration: UInt64?
+    /// What the DDC path currently knows. `.unknown` after any invalidation, so
+    /// a failed read can never leave the previous device's percentage on screen.
+    private var ddcCapability: DDCVolumeCapability = .unknown
+    private var pendingDDCVolume: (commandID: UInt64, scalar: Double)?
+    private var externalVolumeConfigurations: [String: ExternalVolumeConfiguration] = [:]
+    private var selectedBetterDisplayOutputID: AudioDeviceID?
+    private var selectedBetterDisplayUID: String?
+    private var selectedBetterDisplayUUID: String?
+    private var retainedBetterDisplayUpdate: BetterDisplayVolumeUpdate?
+    private var betterDisplayDraftCommandID: UInt64?
+    private var betterDisplayDraftScalar: Double?
+    private var betterDisplayDraftMuteState: VolumeMuteState?
+    private var externalBackend = ExternalBackend.unresolved
+    private var externalVolumeTransitionGeneration: UInt64 = 0
+    private var latestExternalVolumeTransitionKey: ExternalVolumeTransitionKey?
+    private var displayAsleep = false
 
     init(
         statusReader: any AudioStatusReadingProviding = CoreAudioStatusReader(),
         appleBluetoothAudioDiagnosticReporter: AppleBluetoothAudioDiagnosticReporter = AppleBluetoothAudioDiagnosticReporter(),
         eventMonitor: any VolumeEventMonitoring = CoreAudioVolumeEventMonitor(),
         outputController: (any AudioOutputControlling)? = nil,
+        ddcTransport: any DDCVolumeTransport = DDCDisplayTransport(),
+        ddcCoordinator: DDCVolumeCoordinator? = nil,
+        ddcReadWatchdog: Duration = VolumeMonitor.defaultDDCReadWatchdog,
+        ddcWatchdogSleep: @escaping DDCVolumeCoordinator.WatchdogSleep = {
+            try await Task.sleep(for: $0)
+        },
+        onDDCWatchdogTimeout: @escaping DDCVolumeCoordinator.WatchdogTimeoutHandler = { _, _ in },
+        betterDisplayClient: (any BetterDisplayRequesting)? = nil,
+        betterDisplaySleep: @escaping @Sendable (Duration) async throws -> Void = {
+            try await Task.sleep(for: $0)
+        },
+        betterDisplayReadFramebuffers: @escaping @Sendable () async -> [BetterDisplayFramebufferIdentity] = {
+            await BetterDisplayFramebufferReader.readInBackground()
+        },
         refreshDebounceInterval: Duration = .milliseconds(150),
         refreshDebounceSleep: @escaping @Sendable (Duration) async throws -> Void = {
             try await Task.sleep(for: $0)
@@ -877,6 +1018,14 @@ final class VolumeMonitor: VolumeMonitoring, VolumeControlling {
         self.appleBluetoothAudioDiagnosticReporter = appleBluetoothAudioDiagnosticReporter
         self.eventMonitor = eventMonitor
         self.outputController = outputController
+        self.ddcTransport = ddcTransport
+        suppliedDDCCoordinator = ddcCoordinator
+        self.ddcReadWatchdog = ddcReadWatchdog
+        self.ddcWatchdogSleep = ddcWatchdogSleep
+        self.onDDCWatchdogTimeout = onDDCWatchdogTimeout
+        suppliedBetterDisplayClient = betterDisplayClient
+        self.betterDisplaySleep = betterDisplaySleep
+        self.betterDisplayReadFramebuffers = betterDisplayReadFramebuffers
         self.refreshDebounceInterval = refreshDebounceInterval
         self.refreshDebounceSleep = refreshDebounceSleep
         readWatchdog = ReadWatchdog(
@@ -888,18 +1037,49 @@ final class VolumeMonitor: VolumeMonitoring, VolumeControlling {
     }
 
     deinit {
-        MainActor.assumeIsolated {
-            scheduledRefreshTask?.cancel()
-            if lifecycle != .stopped {
-                eventMonitor.stop()
-            }
+        // `deinit` is nonisolated, and the last reference can be released from
+        // any thread, so asserting the main actor here trapped instead of
+        // cleaning up. Cancel the scheduled work and drop the observer, which
+        // are safe from any thread; the main-actor teardown belongs to `stop()`,
+        // and the event monitor unregisters its own CoreAudio listeners from its
+        // `deinit` when `stop()` never ran.
+        scheduledRefreshTask?.cancel()
+        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+        if lifecycle != .stopped {
+            // The monitor's `stop()` is main-actor code. Run it inline here when
+            // the last reference is released on the main thread, which is the
+            // normal case, and otherwise hand it to the main queue: asserting
+            // the actor instead trapped in any background release.
+            Self.stopEventMonitor(eventMonitor)
         }
         continuation.finish()
+    }
+
+    /// Runs the event monitor's main-actor teardown from a nonisolated context.
+    private nonisolated static func stopEventMonitor(_ monitor: any VolumeEventMonitoring) {
+        let monitor = MainActorBox(monitor)
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { monitor.value.stop() }
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { monitor.value.stop() }
+            }
+        }
     }
 
     func start() {
         guard lifecycle == .idle else { return }
         lifecycle = .running
+        ddcCoordinator.setDetailsVisible(detailsVisible)
+        betterDisplayCoordinator.setDetailsVisible(detailsVisible)
+        // Eave: the host app owns external volume routing, so the panel never
+        // selects the BetterDisplay backend and does not start its coordinator.
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.topologyChanged() }
+        }
+
         eventMonitor.start(
             onDefaultDeviceChange: { [weak self] in
                 self?.clearVolumeForDeviceTransition()
@@ -907,6 +1087,9 @@ final class VolumeMonitor: VolumeMonitoring, VolumeControlling {
             },
             onVolumeChange: { [weak self] in
                 self?.scheduleRefresh()
+            },
+            onDeviceListChange: { [weak self] in
+                self?.scheduleRefresh(includeOutputDevices: true)
             }
         )
         refresh()
@@ -915,6 +1098,9 @@ final class VolumeMonitor: VolumeMonitoring, VolumeControlling {
     func stop() {
         guard lifecycle != .stopped else { return }
         lifecycle = .stopped
+        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver); self.screenObserver = nil }
+        ddcCoordinator.stop()
+        betterDisplayCoordinator.stop()
         scheduledRefreshTask?.cancel()
         scheduledRefreshTask = nil
         scheduledRefreshIncludesOutputDevices = false
@@ -927,12 +1113,19 @@ final class VolumeMonitor: VolumeMonitoring, VolumeControlling {
         readGeneration &+= 1
         outputDevicesCacheValid = false
         eventMonitor.recover()
+        ddcCoordinator.setDisplayAsleep(false)
+        betterDisplayCoordinator.setDisplayAsleep(false)
+        if externalBackend == .betterDisplay {
+            betterDisplayCoordinator.refresh()
+        }
     }
 
     func setDetailsVisible(_ visible: Bool) {
         guard lifecycle != .stopped else { return }
         let changed = detailsVisible != visible
         detailsVisible = visible
+        ddcCoordinator.setDetailsVisible(visible)
+        betterDisplayCoordinator.setDetailsVisible(visible)
         if changed { readGeneration &+= 1 }
         outputDevicesCacheValid = false
 
@@ -946,27 +1139,125 @@ final class VolumeMonitor: VolumeMonitoring, VolumeControlling {
         }
     }
 
+    func setDisplayAsleep(_ asleep: Bool) {
+        guard lifecycle != .stopped, displayAsleep != asleep else { return }
+        displayAsleep = asleep
+        if asleep {
+            advanceExternalVolumeTransition()
+            clearDDCStatus()
+            clearBetterDisplayStatus()
+        }
+        ddcCoordinator.setDisplayAsleep(asleep)
+        betterDisplayCoordinator.setDisplayAsleep(asleep)
+    }
+    func topologyChanged() {
+        advanceExternalVolumeTransition()
+        outputController?.invalidateAutoMuteState()
+        clearDDCStatus()
+        clearBetterDisplayStatus()
+        ddcCoordinator.topologyChanged()
+        betterDisplayCoordinator.topologyChanged()
+    }
+
     func refresh() {
-        performRefresh(includeOutputDevices: detailsVisible)
+        // The periodic refresh only needs the scalar. Device-list invalidation
+        // comes from `setDetailsVisible` and the default-device/device-list
+        // listeners, which pass `includeOutputDevices: true`; forcing it here
+        // made the cache unreachable while the details row was visible.
+        performRefresh(includeOutputDevices: false)
     }
 
     func setVolume(_ scalar: Double) {
         guard lifecycle != .stopped else { return }
-        _ = outputController?.setVolume(scalar)
-        scheduleRefresh()
+        switch externalBackend {
+        case .betterDisplay:
+            betterDisplayCoordinator.setVolume(scalar)
+        case .directDDC:
+            guard selectedDDCUID != nil else { return }
+            guard let commandID = ddcCoordinator.setVolume(scalar) else { return }
+            let target = min(1, max(0, scalar))
+            pendingDDCVolume = (commandID, target)
+            var devices = latestStatus.outputDevices
+            if let selectedDDCOutputID,
+               let index = devices.firstIndex(where: { $0.isCurrent && $0.id == selectedDDCOutputID }) {
+                devices[index] = devices[index].replacingVolume(target)
+            }
+            latestStatus = VolumeStatus(
+                scalar: target,
+                isMuted: false,
+                deviceName: latestStatus.deviceName,
+                currentDevice: latestStatus.currentDevice?.replacingVolume(target),
+                outputDevices: devices,
+                canSetVolume: true,
+                canMute: false,
+                muteState: .unknown
+            )
+            publish(latestStatus)
+        case .native, .hostDirectDisplay:
+            guard latestStatus.canSetVolume else { return }
+            _ = outputController?.setVolume(scalar)
+            scheduleRefresh()
+        case .unresolved:
+            _ = outputController?.setVolume(scalar)
+            scheduleRefresh()
+        case .none:
+            return
+        }
+    }
+
+    func flushPendingVolume() {
+        switch externalBackend {
+        case .betterDisplay:
+            betterDisplayCoordinator.flushPendingVolume()
+        case .directDDC:
+            ddcCoordinator.flushPendingVolume()
+        case .unresolved, .native, .hostDirectDisplay, .none:
+            break
+        }
     }
 
 
     func toggleMute() {
         guard lifecycle != .stopped, latestStatus.canMute else { return }
-        _ = outputController?.toggleMute()
-        scheduleRefresh()
+        switch externalBackend {
+        case .betterDisplay:
+            betterDisplayCoordinator.toggleMute()
+        case .native, .hostDirectDisplay:
+            _ = outputController?.toggleMute()
+            scheduleRefresh()
+        case .unresolved, .directDDC, .none:
+            break
+        }
     }
 
     func selectOutputDevice(_ deviceID: AudioDeviceID) {
         guard lifecycle != .stopped else { return }
         _ = outputController?.selectOutputDevice(deviceID)
+        clearVolumeForDeviceTransition()
         scheduleRefresh(includeOutputDevices: true)
+    }
+
+    func setExternalVolumeConfigurations(
+        _ configurations: [String: ExternalVolumeConfiguration]
+    ) {
+        guard externalVolumeConfigurations != configurations else { return }
+        let currentUID = latestStatus.currentDevice?.uid
+        let previousConfiguration = effectiveExternalVolumeConfiguration(for: currentUID)
+        externalVolumeConfigurations = configurations
+        let nextConfiguration = effectiveExternalVolumeConfiguration(for: currentUID)
+        if previousConfiguration != nextConfiguration {
+            advanceExternalVolumeTransition()
+            invalidateDDCSelection()
+            invalidateBetterDisplaySelection()
+            externalBackend = .none
+            clearDisplayedVolumeValue()
+        }
+        guard lifecycle == .running else { return }
+        scheduleRefresh(includeOutputDevices: false)
+    }
+
+    func refreshBetterDisplayDevices() {
+        betterDisplayCoordinator.refreshDevices()
     }
 
     private func scheduleRefresh(includeOutputDevices: Bool = false) {
@@ -1060,16 +1351,16 @@ final class VolumeMonitor: VolumeMonitoring, VolumeControlling {
     }
 
     private func receive(_ result: AudioStatusReading) {
-        if let reading = result.volume {
-            if let device = reading.currentDevice,
-               let record = AppleBluetoothAudioDiagnosticRecord.coreAudio(
-                   name: device.name,
-                   transport: device.transport,
-                   modelUID: device.modelUID,
-                   deviceUID: device.uid
-               ) {
-                appleBluetoothAudioDiagnosticReporter.report(record)
-            }
+        guard let reading = result.volume else {
+            // A failed volume read (typically a transiently invalid default
+            // output while the system switches to a Bluetooth/AirPlay/aggregate
+            // device) must not wipe the whole status. Always keep the last known
+            // device list so the panel does not collapse into an empty skeleton
+            // (#296).
+            let previousBackend = externalBackend
+            invalidateDDCSelection()
+            invalidateBetterDisplaySelection()
+            externalBackend = .none
             let devices: [AudioOutputDevice]
             if !detailsVisible {
                 cachedOutputDevices = []
@@ -1082,58 +1373,499 @@ final class VolumeMonitor: VolumeMonitoring, VolumeControlling {
             } else {
                 devices = cachedOutputDevices
             }
+            // Carry over the last known level only for a native CoreAudio output,
+            // where a nil read means the default device is transiently invalid
+            // (a switch), not that it vanished. DDC/BetterDisplay levels are
+            // optimistic drafts owned by their coordinators; a CoreAudio read
+            // failure must still clear them so a real device disappearance drops
+            // the slider instead of showing a stale value.
+            let carriesLevel = previousBackend == .native
+            latestStatus = VolumeStatus(
+                scalar: carriesLevel ? latestStatus.scalar : nil,
+                isMuted: carriesLevel ? latestStatus.isMuted : false,
+                deviceName: carriesLevel ? latestStatus.deviceName : nil,
+                currentDevice: carriesLevel ? latestStatus.currentDevice : nil,
+                outputDevices: devices,
+                canSetVolume: false,
+                canMute: false,
+                isAutoMuted: carriesLevel ? latestStatus.isAutoMuted : false,
+                muteState: .unknown,
+                externalVolumeTransitionGeneration:
+                    latestStatus.externalVolumeTransitionGeneration
+            )
+            coreAudioStatus = latestStatus
+            publish(latestStatus)
+            return
+        }
 
-            lastCoreAudioStatus = VolumeStatus(
+        if let device = reading.currentDevice,
+           let record = AppleBluetoothAudioDiagnosticRecord.coreAudio(
+               name: device.name,
+               transport: device.transport,
+               modelUID: device.modelUID,
+               deviceUID: device.uid
+           ) {
+            appleBluetoothAudioDiagnosticReporter.report(record)
+        }
+
+        let devices: [AudioOutputDevice]
+        if !detailsVisible {
+            cachedOutputDevices = []
+            outputDevicesCacheValid = true
+            devices = []
+        } else if let outputDevices = result.outputDevices {
+            cachedOutputDevices = outputDevices
+            outputDevicesCacheValid = true
+            devices = cachedOutputDevices
+        } else {
+            devices = cachedOutputDevices
+        }
+
+        if reading.scalar != nil, reading.canSetVolume {
+            invalidateDDCSelection()
+            invalidateBetterDisplaySelection()
+            externalBackend = .native
+            latestStatus = VolumeStatus(
                 scalar: reading.scalar,
                 isMuted: reading.isMuted,
                 deviceName: reading.deviceName,
                 currentDevice: reading.currentDevice,
                 outputDevices: devices,
                 canSetVolume: reading.canSetVolume,
-                canMute: reading.canMute
+                canMute: reading.canMute,
+                isAutoMuted: reading.currentDevice.map {
+                    outputController?.isAutoMuted(for: $0.id) ?? false
+                } ?? false,
+                muteState: reading.isMuted ? .muted : .unmuted
             )
-        } else {
-            lastCoreAudioStatus = .placeholder
+            coreAudioStatus = latestStatus
+            publish(latestStatus)
+            return
         }
-        publishWithDirectDisplayVolume()
+
+        // Eave: the host app is the single volume owner. When CoreAudio cannot
+        // write this route's volume the host takes over and pushes the verified
+        // direct-display (DDC) reading back through `updateDirectDisplayVolume`,
+        // so the panel-owned DDC / BetterDisplay backends upstream selects here
+        // are never chosen.
+        guard let device = reading.currentDevice else {
+            // No route device at all: CoreAudio's own mute flag is all there is.
+            invalidateDDCSelection()
+            invalidateBetterDisplaySelection()
+            externalBackend = .none
+            coreAudioStatus = VolumeStatus(
+                scalar: nil,
+                isMuted: reading.isMuted,
+                deviceName: reading.deviceName,
+                outputDevices: devices,
+                canSetVolume: false,
+                canMute: false
+            )
+            publish(coreAudioStatus)
+            return
+        }
+        invalidateDDCSelection()
+        invalidateBetterDisplaySelection()
+        coreAudioStatus = VolumeStatus(
+            scalar: nil,
+            isMuted: reading.isMuted,
+            deviceName: reading.deviceName,
+            currentDevice: device,
+            outputDevices: devices,
+            canSetVolume: false,
+            canMute: false,
+            isAutoMuted: false,
+            muteState: .unknown
+        )
+        latestStatus = mergingHostDirectDisplayVolume(into: coreAudioStatus)
+        publish(latestStatus)
     }
 
-    private var latestStatus = VolumeStatus.placeholder
-    private var directDisplayVolume: DirectDisplayVolumeState?
-    private var lastCoreAudioStatus = VolumeStatus.placeholder
+    /// Eave: the last status CoreAudio produced, before the host's reading is
+    /// folded in. It is the base every later host reading is merged into.
+    private var coreAudioStatus = VolumeStatus.placeholder
+
+    /// The status of a route CoreAudio cannot write: the plain CoreAudio
+    /// reading, with the host's direct-display reading folded in when it
+    /// belongs to this route. Folding it in before the single publication keeps
+    /// one status per read, so the external-volume transition generation does
+    /// not advance on every refresh of a host-owned route.
+    private func mergingHostDirectDisplayVolume(into status: VolumeStatus) -> VolumeStatus {
+        externalBackend = .none
+        guard let state = hostDirectDisplayVolume,
+              let device = status.currentDevice,
+              device.id == state.outputID, device.uid == state.uid else {
+            return status
+        }
+        externalBackend = state.scalar == nil ? .none : .hostDirectDisplay
+        return Self.mergingDirectDisplayVolume(state, into: status)
+    }
+
+    /// Eave: the last direct-display reading the host app supplied. The host owns
+    /// the routing policy and the DDC transport; the monitor only merges it.
+    private var hostDirectDisplayVolume: DirectDisplayVolumeState?
 
     func updateDirectDisplayVolume(_ state: DirectDisplayVolumeState?) {
         guard lifecycle != .stopped else { return }
-        directDisplayVolume = state
-        publishWithDirectDisplayVolume()
+        hostDirectDisplayVolume = state
+        applyHostDirectDisplayVolume()
     }
 
-    private func publishWithDirectDisplayVolume() {
-        latestStatus = Self.mergingDirectDisplayVolume(directDisplayVolume, into: lastCoreAudioStatus)
-        continuation.yield(latestStatus)
+    /// Applies the reading the host just pushed. It only ever applies to the
+    /// route it was read for: a reading for another device is ignored, a
+    /// withdrawn one puts the plain CoreAudio status of the route back on
+    /// screen, and a newer one for the route on screen replaces the old value.
+    private func applyHostDirectDisplayVolume() {
+        // Only a route CoreAudio cannot write is the host's to report.
+        guard externalBackend == .none || externalBackend == .hostDirectDisplay else { return }
+        let merged = mergingHostDirectDisplayVolume(into: coreAudioStatus)
+        guard merged.scalar != latestStatus.scalar
+            || merged.canSetVolume != latestStatus.canSetVolume
+            || merged.canMute != latestStatus.canMute else {
+            return
+        }
+        latestStatus = merged
+        publish(latestStatus)
     }
 
+    /// Merges the host's reading into the CoreAudio status of the same route. A
+    /// route CoreAudio can already write is never overridden, and a reading for
+    /// another device is ignored. An unavailable reading (nil level) yields an
+    /// unavailable slider rather than an invented value.
     static func mergingDirectDisplayVolume(_ state: DirectDisplayVolumeState?, into status: VolumeStatus) -> VolumeStatus {
         guard !status.canSetVolume, let state, let device = status.currentDevice,
               device.id == state.outputID, device.uid == state.uid else { return status }
         return VolumeStatus(
-            scalar: state.scalar, isMuted: state.scalar == 0, deviceName: status.deviceName,
+            scalar: state.scalar,
+            isMuted: state.scalar == 0,
+            deviceName: status.deviceName,
             currentDevice: device.replacingVolume(state.scalar),
             outputDevices: status.outputDevices.map { $0.id == state.outputID ? $0.replacingVolume(state.scalar) : $0 },
-            canSetVolume: state.scalar != nil, canMute: state.canMute
+            canSetVolume: state.scalar != nil,
+            canMute: state.canMute,
+            isAutoMuted: false,
+            muteState: state.scalar == nil ? .unknown : (state.scalar == 0 ? .muted : .unmuted)
         )
+    }
+
+    private var latestStatus = VolumeStatus.placeholder
+
+    private func receiveDDCUpdate(_ update: DDCVolumeUpdate) {
+        guard !displayAsleep,
+              update.outputID == selectedDDCOutputID,
+              update.uid == selectedDDCUID,
+              update.generation == ddcCoordinator.generation else { return }
+        if let pendingDDCVolume {
+            guard update.commandID == pendingDDCVolume.commandID else { return }
+            self.pendingDDCVolume = nil
+        }
+        // The capability is the single source of truth for the DDC value: an
+        // unavailable read publishes no percentage at all, so the slider goes
+        // back to disabled instead of keeping the optimistic drag value.
+        ddcCapability = update.capability
+        ddcStatusGeneration = update.capability.scalar == nil ? nil : update.generation
+        var devices = latestStatus.outputDevices
+        if let index = devices.firstIndex(where: { $0.isCurrent && $0.id == update.outputID }) {
+            devices[index] = devices[index].replacingVolume(update.scalar)
+        }
+        latestStatus = VolumeStatus(
+            scalar: update.scalar,
+            isMuted: false,
+            deviceName: latestStatus.deviceName,
+            currentDevice: latestStatus.currentDevice?.replacingVolume(update.scalar),
+            outputDevices: devices,
+            canSetVolume: update.capability.isWritable,
+            canMute: false,
+            muteState: .unknown
+        )
+        publish(latestStatus)
+    }
+
+    private func receiveBetterDisplayUpdate(_ update: BetterDisplayVolumeUpdate) {
+        guard !displayAsleep,
+              externalBackend == .betterDisplay,
+              update.outputID == selectedBetterDisplayOutputID,
+              update.uid == selectedBetterDisplayUID,
+              update.displayUUID == selectedBetterDisplayUUID,
+              update.generation == betterDisplayCoordinator.generation
+        else {
+            return
+        }
+
+        let isTerminalFailure: Bool
+        switch update.availability {
+        case .appAbsent,
+             .unresponsive,
+             .deviceUnassociated,
+             .invalidResponse,
+             .requestFailed,
+             .writeNotConfirmed,
+             .idle,
+             .discovering:
+            isTerminalFailure = true
+        case .available, .syncing:
+            isTerminalFailure = false
+        }
+
+        if let commandID = update.commandID,
+           let pendingCommandID = betterDisplayDraftCommandID,
+           commandID < pendingCommandID {
+            return
+        }
+        if !isTerminalFailure,
+           update.availability == .syncing {
+            betterDisplayDraftCommandID = update.commandID
+            if let scalar = update.scalar {
+                betterDisplayDraftScalar = scalar
+            }
+            if update.muteState != .unknown {
+                betterDisplayDraftMuteState = update.muteState
+            }
+        } else if betterDisplayDraftCommandID != nil,
+                  !isTerminalFailure,
+                  update.commandID != betterDisplayDraftCommandID {
+            return
+        }
+
+        let protectsDraft = update.availability == .syncing
+        let scalar = protectsDraft
+            ? betterDisplayDraftScalar ?? update.scalar
+            : update.scalar
+        let muteState = protectsDraft
+            ? betterDisplayDraftMuteState ?? update.muteState
+            : update.muteState
+        let visible = BetterDisplayVolumeUpdate(
+            outputID: update.outputID,
+            uid: update.uid,
+            displayUUID: update.displayUUID,
+            generation: update.generation,
+            scalar: scalar,
+            muteState: muteState,
+            canSetVolume: update.canSetVolume,
+            canMute: update.canMute,
+            availability: update.availability,
+            commandID: update.commandID
+        )
+        retainedBetterDisplayUpdate = visible
+        if isTerminalFailure
+            || (update.commandID != nil
+                && update.commandID == betterDisplayDraftCommandID) {
+            betterDisplayDraftCommandID = nil
+            betterDisplayDraftScalar = nil
+            betterDisplayDraftMuteState = nil
+        }
+
+        var devices = latestStatus.outputDevices
+        if let index = devices.firstIndex(where: {
+            $0.isCurrent && $0.id == update.outputID
+        }) {
+            devices[index] = devices[index].replacingVolume(scalar)
+        }
+        latestStatus = VolumeStatus(
+            scalar: scalar,
+            isMuted: muteState == .muted,
+            deviceName: latestStatus.deviceName,
+            currentDevice: latestStatus.currentDevice?.replacingVolume(scalar),
+            outputDevices: devices,
+            canSetVolume: update.canSetVolume,
+            canMute: update.canMute && muteState != .unknown,
+            muteState: muteState
+        )
+        publish(latestStatus)
+    }
+
+    private func selectBetterDisplayIfNeeded(
+        _ device: AudioOutputDevice,
+        configuration: ExternalVolumeConfiguration
+    ) {
+        guard let uid = device.uid else {
+            invalidateBetterDisplaySelection()
+            return
+        }
+        let displayUUID = configuration.sanitized()?.betterDisplayUUID
+        guard selectedBetterDisplayOutputID != device.id
+                || selectedBetterDisplayUID != uid
+                || selectedBetterDisplayUUID != displayUUID
+        else {
+            return
+        }
+
+        selectedBetterDisplayOutputID = device.id
+        selectedBetterDisplayUID = uid
+        selectedBetterDisplayUUID = displayUUID
+        retainedBetterDisplayUpdate = nil
+        clearBetterDisplayDrafts()
+        betterDisplayCoordinator.select(
+            outputID: device.id,
+            uid: uid,
+            displayUUID: displayUUID
+        )
+    }
+
+    private func validatedBetterDisplayUpdate(
+        outputID: AudioDeviceID,
+        uid: String?,
+        displayUUID: String?
+    ) -> BetterDisplayVolumeUpdate? {
+        guard let update = retainedBetterDisplayUpdate,
+              update.outputID == outputID,
+              update.uid == uid,
+              update.displayUUID == displayUUID,
+              update.generation == betterDisplayCoordinator.generation
+        else {
+            return nil
+        }
+        return update
+    }
+
+    private func clearBetterDisplayStatus() {
+        guard externalBackend == .betterDisplay
+                || selectedBetterDisplayOutputID != nil
+        else {
+            return
+        }
+        invalidateBetterDisplaySelection()
+        externalBackend = .none
+        clearDisplayedVolumeValue()
+    }
+
+    private func invalidateBetterDisplaySelection() {
+        if selectedBetterDisplayOutputID != nil {
+            betterDisplayCoordinator.clearSelection()
+        }
+        selectedBetterDisplayOutputID = nil
+        selectedBetterDisplayUID = nil
+        selectedBetterDisplayUUID = nil
+        retainedBetterDisplayUpdate = nil
+        clearBetterDisplayDrafts()
+    }
+
+    private func clearBetterDisplayDrafts() {
+        betterDisplayDraftCommandID = nil
+        betterDisplayDraftScalar = nil
+        betterDisplayDraftMuteState = nil
+    }
+
+    private func effectiveExternalVolumeConfiguration(
+        for uid: String?
+    ) -> ExternalVolumeConfiguration {
+        guard let uid,
+              let configuration = externalVolumeConfigurations[uid]?.sanitized()
+        else {
+            return .default
+        }
+        return configuration == .default ? .default : configuration
+    }
+
+    private func clearDisplayedVolumeValue() {
+        guard latestStatus.scalar != nil
+                || latestStatus.canSetVolume
+                || latestStatus.canMute
+        else {
+            return
+        }
+        var devices = latestStatus.outputDevices
+        if let id = latestStatus.currentDevice?.id,
+           let index = devices.firstIndex(where: { $0.isCurrent && $0.id == id }) {
+            devices[index] = devices[index].replacingVolume(nil)
+        }
+        latestStatus = VolumeStatus(
+            scalar: nil,
+            isMuted: false,
+            deviceName: latestStatus.deviceName,
+            currentDevice: latestStatus.currentDevice?.replacingVolume(nil),
+            outputDevices: devices,
+            canSetVolume: false,
+            canMute: false,
+            muteState: .unknown
+        )
+        publish(latestStatus)
     }
 
     private func clearVolumeForDeviceTransition() {
         guard latestStatus.scalar != nil || latestStatus.currentDevice != nil else { return }
-        // Keep the host reading keyed by ID and UID. The empty CoreAudio route
-        // hides it during transition; a late duplicate route event must not
-        // discard a confirmed reading the host already delivered.
-        lastCoreAudioStatus = VolumeStatus(
+        advanceExternalVolumeTransition()
+        outputController?.invalidateAutoMuteState()
+        invalidateDDCSelection()
+        invalidateBetterDisplaySelection()
+        externalBackend = .none
+        latestStatus = VolumeStatus(
             scalar: nil, isMuted: false, deviceName: nil,
-            outputDevices: latestStatus.outputDevices, canSetVolume: false, canMute: false
+            outputDevices: latestStatus.outputDevices, canSetVolume: false, canMute: false,
+            muteState: .unknown
         )
-        publishWithDirectDisplayVolume()
+        // The empty route hides the host's reading for now; the next read of the
+        // same route merges the reading the host already delivered again.
+        coreAudioStatus = latestStatus
+        publish(latestStatus)
+    }
+
+    private func invalidateDDCSelection() {
+        if let selectedDDCOutputID {
+            ddcCoordinator.select(outputID: selectedDDCOutputID, uid: nil)
+        }
+        selectedDDCOutputID = nil
+        selectedDDCUID = nil
+        ddcStatusGeneration = nil
+        ddcCapability = .unknown
+        pendingDDCVolume = nil
+    }
+
+    private func clearDDCStatus() {
+        guard selectedDDCUID != nil else { return }
+        ddcStatusGeneration = nil
+        ddcCapability = .unknown
+        pendingDDCVolume = nil
+        var devices = latestStatus.outputDevices
+        if let id = selectedDDCOutputID,
+           let index = devices.firstIndex(where: { $0.isCurrent && $0.id == id }) {
+            devices[index] = devices[index].replacingVolume(nil)
+        }
+        latestStatus = VolumeStatus(
+            scalar: nil, isMuted: false, deviceName: latestStatus.deviceName,
+            currentDevice: latestStatus.currentDevice?.replacingVolume(nil),
+            outputDevices: devices, canSetVolume: false, canMute: false,
+            muteState: .unknown
+        )
+        publish(latestStatus)
+    }
+
+    private func publish(_ status: VolumeStatus) {
+        let transitionKey = ExternalVolumeTransitionKey(
+            backend: externalBackend,
+            outputID: status.currentDevice?.id,
+            outputUID: status.currentDevice?.uid,
+            betterDisplayUUID: externalBackend == .betterDisplay
+                ? selectedBetterDisplayUUID
+                : nil,
+            canSetVolume: status.canSetVolume,
+            hasScalar: status.scalar != nil
+        )
+        if let latestExternalVolumeTransitionKey,
+           latestExternalVolumeTransitionKey != transitionKey {
+            externalVolumeTransitionGeneration &+= 1
+        }
+        latestExternalVolumeTransitionKey = transitionKey
+        let source: VolumeControlSource
+        switch externalBackend {
+        case .native: source = .native
+        case .directDDC, .hostDirectDisplay: source = .directDDC
+        case .betterDisplay: source = .betterDisplay
+        case .none, .unresolved: source = .unavailable
+        }
+        latestStatus = status.replacingExternalVolumeTransitionGeneration(
+            externalVolumeTransitionGeneration,
+            controlSource: source
+        )
+        continuation.yield(latestStatus)
+    }
+
+    private func advanceExternalVolumeTransition() {
+        externalVolumeTransitionGeneration &+= 1
+        latestExternalVolumeTransitionKey = nil
+        latestStatus = latestStatus.replacingExternalVolumeTransitionGeneration(
+            externalVolumeTransitionGeneration
+        )
     }
 
     private func teardown() {

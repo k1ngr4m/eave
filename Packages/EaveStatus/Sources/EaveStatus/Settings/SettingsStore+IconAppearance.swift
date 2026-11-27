@@ -43,7 +43,7 @@ extension SettingsStore {
     }
 
     private var batteryInputsPublisher: AnyPublisher<BatteryAppearanceInputs, Never> {
-        Publishers.CombineLatest3(
+        Publishers.CombineLatest4(
             Publishers.CombineLatest4(
                 $batteryOnBatteryMarker,
                 $batteryChargingMarker,
@@ -54,16 +54,12 @@ extension SettingsStore {
                 $usesBatteryStatusColors,
                 $batteryCriticalThreshold,
                 $batterySymbolScale,
-                $showsChargingEffect
+                anyChargingEffectPublisher
             ),
-            Publishers.CombineLatest4(
-                $showsChargingBoltHeartbeat,
-                $monochromeChargingRing,
-                $batteryStatusColors,
-                $batteryFullThreshold
-            )
+            Publishers.CombineLatest($showsChargingBoltHeartbeat, $monochromeChargingRing),
+            Publishers.CombineLatest3($batteryStatusColors, $batteryFullThreshold, $batterySplitGapProgress)
         )
-        .map { markers, colors, switches in
+        .map { markers, colors, switches, thresholdInputs in
             BatteryAppearanceInputs(
                 onBatteryMarker: markers.0,
                 chargingMarker: markers.1,
@@ -75,11 +71,22 @@ extension SettingsStore {
                 showsChargingEffect: colors.3,
                 showsChargingBoltHeartbeat: switches.0,
                 monochromeChargingRing: switches.1,
-                batteryStatusColors: switches.2,
-                fullThreshold: Self.clampedBatteryFullThreshold(switches.3)
+                batteryStatusColors: thresholdInputs.0,
+                fullThreshold: Self.clampedBatteryFullThreshold(thresholdInputs.1),
+                splitGapProgress: thresholdInputs.2
             )
         }
         .eraseToAnyPublisher()
+    }
+
+    /// The shared scene carries the charging effect when either surface can
+    /// animate it. Upstream splits the switch per surface (menu bar and Dock);
+    /// each renderer removes the effect again for a surface switched off.
+    private var anyChargingEffectPublisher: AnyPublisher<Bool, Never> {
+        $showsMenuBarChargingEffect
+            .combineLatest($showsDockChargingEffect)
+            .map { $0 || $1 }
+            .eraseToAnyPublisher()
     }
 
     private var connectionOptionsPublisher: AnyPublisher<ConnectionIconOptions, Never> {
@@ -108,7 +115,9 @@ extension SettingsStore {
     private var bluetoothOptionsPublisher: AnyPublisher<BluetoothAudioIconOptions, Never> {
         Publishers.CombineLatest4(
             $usesBluetoothAudioVolumeColor,
-            $bluetoothSymbolScale,
+            // Upstream unified the middle-icon size: the Bluetooth glyph shares
+            // the Wi-Fi glyph's scale (`bluetoothSymbolScale` is an alias).
+            $wifiSymbolScale,
             $bluetoothNetworkIconSymbolName,
             $bluetoothAudioIconChoiceRawValue
         )
@@ -142,11 +151,13 @@ private struct BatteryAppearanceInputs {
     var monochromeChargingRing: Bool?
     var batteryStatusColors: BatteryStatusColors
     var fullThreshold: Double
+    var splitGapProgress: Bool
 
     func options(ringStrokeScale: Double) -> BatteryIconOptions {
         BatteryIconOptions(
             showsChargingEffect: showsChargingEffect,
             showsChargingBoltHeartbeat: showsChargingBoltHeartbeat,
+            splitGapProgress: splitGapProgress,
             usesStatusColors: usesStatusColors,
             criticalThreshold: Int(criticalThreshold.rounded()),
             fullThreshold: Int(fullThreshold.rounded()),

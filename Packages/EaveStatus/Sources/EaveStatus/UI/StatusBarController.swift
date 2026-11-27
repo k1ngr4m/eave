@@ -67,9 +67,15 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
     private var latestIconOutput: IconPresentationOutput
     private var popoverDismissMonitor: Any?
     private var volumeScrollMonitor: Any?
-    private let volumeScrollAdjustment = PopupVolumeScrollAdjustment()
+    private var volumeScrollAdjustment = PopupVolumeScrollAdjustment()
     private var volumeScrollSession = PopupVolumeScrollSession()
+    private var brightnessScrollSession = PopupLevelScrollSession()
+    private var audioInputScrollSession = PopupLevelScrollSession()
     private let popoverScrollTargets = PopoverScrollTargets()
+    /// The panel's height budget (#237). Eave shows the panel in an `NSPopover`,
+    /// so the budget is the room left below the anchor on its screen; the scroll
+    /// area caps itself against it and scrolls instead of running off-screen.
+    private let panelLayoutMetrics = StatusPanelLayoutMetrics()
     private var popoverToggleGate = PopoverToggleGate(
         lockout: StatusBarController.popoverToggleLockoutInterval
     )
@@ -291,9 +297,12 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
             StatusPopoverView(
                 panel: panelViewModel,
                 scrollTargets: popoverScrollTargets,
+                layoutMetrics: panelLayoutMetrics,
                 requestWiFiNameAccess: { self.handleRequestWiFiNameAccess() },
                 requestBluetoothAuthorization: { self.handleRequestBluetoothAuthorization() },
                 openBatterySettings: { self.handleOpenBatterySettings() },
+                // Eave's battery options live in its own settings window.
+                openAppBatterySettings: { self.handleOpenSettings() },
                 openWiFiSettings: { self.handleOpenWiFiSettings() },
                 openNetworkSettings: { self.handleOpenNetworkSettings() },
                 openSharingSettings: { self.handleOpenSharingSettings() },
@@ -302,8 +311,11 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
                 openBluetoothPermissionSettings: { self.handleOpenBluetoothPermissionSettings() },
                 openSettings: { self.handleOpenSettings() },
                 openSoundSettings: { self.handleOpenSoundSettings() },
+                openSoundInputSettings: { self.handleOpenSoundInputSettings() },
+                openDisplaySettings: { self.handleOpenDisplaySettings() },
                 openKeyboardSettings: { self.handleOpenKeyboardSettings() },
-                quit: quitAction
+                quit: quitAction,
+                dismissPanel: { [weak self] in self?.closePopover() }
             )
         }
         panelViewModel.start()
@@ -359,8 +371,10 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
         // inactive can be dismissed again straight away.
         // Status-item clicks come from the system menu bar process, so the
         // modern activate() can be ignored by the user-activation policy.
+        panelLayoutMetrics.update(maximumPanelHeight: availablePanelHeight(below: rect, of: view))
         NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: rect, of: view, preferredEdge: preferredEdge)
+        panelLayoutMetrics.setPresented(true)
         // The popover's backing window only exists once it has been shown, and
         // without a Spaces behavior it stays on this app's desktop Space while
         // another app is full-screen.
@@ -368,6 +382,18 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
         popover.contentViewController?.view.window?.makeKey()
         installPopoverDismissMonitor()
         installVolumeScrollMonitor()
+    }
+
+    /// Room between the anchor's bottom edge and the visible bottom of its
+    /// screen, less the popover's arrow. `nil` when the anchor has no window
+    /// yet, which leaves the content unconstrained.
+    private func availablePanelHeight(below rect: NSRect, of view: NSView) -> CGFloat? {
+        guard let window = view.window else { return nil }
+        let anchor = window.convertToScreen(view.convert(rect, to: nil))
+        let visible = NSScreen.screens.first { $0.frame.intersects(anchor) }?.visibleFrame
+            ?? NSScreen.main?.visibleFrame
+        guard let visible else { return nil }
+        return max(240, anchor.minY - visible.minY - 24)
     }
 
     private func installPopoverDismissMonitor() {
@@ -408,27 +434,147 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
     }
 
     private func shouldConsumeVolumeScrollWheel(_ event: NSEvent) -> Bool {
+        guard event.window === popover.contentViewController?.view.window else { return false }
+
+        let point = event.locationInWindow
+        let window = event.window
+
+        // 1. The registered slider directly under the pointer owns the wheel,
+        //    before any scroll view or the panel-wide fallback (issue #256).
+        if let target = popoverScrollTargets.target(at: point, in: window) {
+            return consumeScroll(target: target, event: event)
+        }
+
+        // 1b. A control that handles the wheel itself (e.g. the compact Adaptive
+        //     strength bar) keeps the event, so the panel-wide volume fallback
+        //     never turns its scroll into a volume change.
+        if let hit = window?.contentView?.hitTest(point), hit.handlesScrollWheelItself {
+            return false
+        }
+
+        // 2. A scrollable scroll view under the pointer owns the wheel.
+        if isPointerOverScrollableScrollView(event) { return false }
+
+        // 3. Opt-in summary-page fallback to the output volume. Sliders were
+        //    handled above; detail pages never change volume (issue #324).
+        guard PanelScrollVolumeFallback.allows(
+            panelScrollEnabled: settings.popupPanelScrollAdjustsVolume,
+            route: panelViewModel.route,
+            isVolumeControlAvailable: store.isVolumeControlAvailable,
+            canAdjustVolume: panelViewModel.volume.canAdjust
+        ) else {
+            return false
+        }
+        return consumeVolume(event: event, allowsHorizontal: false)
+    }
+
+    /// Routes a wheel event to the slider directly under the pointer.
+    private func consumeScroll(
+        target: PanelLevelScrollTarget,
+        event: NSEvent
+    ) -> Bool {
+        switch target {
+        case .volume:
+            guard store.isVolumeControlAvailable, panelViewModel.volume.canAdjust else {
+                return true // consume so the wheel does not scroll underneath
+            }
+            return consumeVolume(event: event, allowsHorizontal: true)
+        case .brightness(let displayID):
+            // Sliders own the wheel wherever they are; the scope setting only
+            // decides whether empty panel areas also adjust the output volume.
+            return consumeBrightness(displayID: displayID, event: event)
+        case .audioInput:
+            return consumeAudioInput(event: event)
+        }
+    }
+
+    private func consumeAudioInput(event: NSEvent) -> Bool {
+        let inputState = panelViewModel.audioInput
+        guard inputState.canAdjust, let fallback = inputState.scalar else {
+            return true // registered but not adjustable: consume, do not change volume
+        }
+        guard event.momentumPhase.isEmpty else { return true }
+
+        guard let currentScalar = audioInputScrollSession.scalar(
+            at: event.timestamp,
+            displayID: "audio-input",
+            fallback: fallback
+        ) else { return false }
+        let delta = volumeScrollAdjustment.levelDelta(
+            deltaX: Double(event.scrollingDeltaX),
+            deltaY: Double(event.scrollingDeltaY),
+            isPrecise: event.hasPreciseScrollingDeltas,
+            isDirectionInverted: event.isDirectionInvertedFromDevice,
+            timestamp: event.timestamp,
+            target: .audioInput,
+            settings: settings
+        )
+        guard let delta else { return true }
+
+        let nextScalar = audioInputScrollSession.applying(delta: delta, to: currentScalar)
+        store.setInputScalar(nextScalar)
+        return true
+    }
+
+    private func consumeBrightness(displayID: String, event: NSEvent) -> Bool {
+        guard let row = panelViewModel.brightness.rows.first(where: { $0.id == displayID }),
+              row.canAdjust,
+              let fallback = row.scalar else {
+            return true // registered but not adjustable: consume, do not change volume
+        }
+        guard event.momentumPhase.isEmpty else { return true }
+
+        guard let currentScalar = brightnessScrollSession.scalar(
+            at: event.timestamp,
+            displayID: displayID,
+            fallback: fallback
+        ) else { return false }
+        let delta = volumeScrollAdjustment.levelDelta(
+            deltaX: Double(event.scrollingDeltaX),
+            deltaY: Double(event.scrollingDeltaY),
+            isPrecise: event.hasPreciseScrollingDeltas,
+            isDirectionInverted: event.isDirectionInvertedFromDevice,
+            timestamp: event.timestamp,
+            target: .brightness(displayID: displayID),
+            settings: settings
+        )
+        guard let delta else { return true }
+
+        let nextScalar = brightnessScrollSession.applying(delta: delta, to: currentScalar)
+        store.setBrightness(nextScalar, forDisplayID: displayID)
+        return true
+    }
+
+    private func consumeVolume(event: NSEvent, allowsHorizontal: Bool) -> Bool {
+        let volumeState = panelViewModel.volume
         guard event.window === popover.contentViewController?.view.window,
-              settings.popupScrollAdjustsVolume,
               store.isVolumeControlAvailable,
-              !popoverScrollTargets.containsAudioInput(at: event.locationInWindow, in: event.window),
-              !isPointerOverScrollView(event),
-              isPointerInsideVolumeScrollArea(event) else {
+              volumeState.canAdjust else {
+            return false
+        }
+        // The panel-wide fallback only owns vertical scrolling; a horizontal
+        // gesture outside a slider must pass through instead of being swallowed.
+        if !allowsHorizontal,
+           abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) {
             return false
         }
         guard event.momentumPhase.isEmpty else { return true }
 
         guard let currentScalar = volumeScrollSession.scalar(
             at: event.timestamp,
-            fallback: store.popupSnapshot.volume.scalar
+            identity: volumeState.interactionIdentity,
+            fallback: volumeState.scalar
         ) else {
             return false
         }
-        let delta = volumeScrollAdjustment.volumeDelta(
+        let delta = volumeScrollAdjustment.levelDelta(
+            deltaX: allowsHorizontal ? Double(event.scrollingDeltaX) : 0,
             deltaY: Double(event.scrollingDeltaY),
             isPrecise: event.hasPreciseScrollingDeltas,
             isDirectionInverted: event.isDirectionInvertedFromDevice,
-            usesNaturalScrolling: settings.popupVolumeNaturalScrolling
+            timestamp: event.timestamp,
+            target: .volume,
+            settings: settings
         )
         guard let delta else { return true }
 
@@ -436,44 +582,43 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
             delta: delta,
             to: currentScalar
         )
+        // Publish this wheel step on the current runloop instead of waiting for
+        // the drag coalescer, so the row tracks the wheel without a visible lag.
+        panelViewModel.beginWheelVolumeAdjustment()
         if volumeScrollSession.shouldUnmute(
-            isMuted: store.popupSnapshot.volume.isMuted,
+            in: volumeState,
             isIncreasing: delta > 0
         ) {
             store.toggleMute()
         }
         store.setVolume(nextScalar)
+        panelViewModel.endWheelVolumeAdjustment()
         return true
     }
 
-    /// Scroll targeting only narrows the gesture area; the whole panel stays
-    /// valid when the preference is left at its default.
-    private func isPointerInsideVolumeScrollArea(_ event: NSEvent) -> Bool {
-        guard settings.popupVolumeScrollScope == .volumeControl else { return true }
-        return popoverScrollTargets.containsVolumeControl(
-            at: event.locationInWindow,
-            in: event.window
-        )
-    }
-
-    private func isPointerOverScrollView(_ event: NSEvent) -> Bool {
+    /// Whether the pointer sits over a scroll view that can actually scroll
+    /// right now.
+    ///
+    /// The panel's own outer scroll view (#237) is always present, but a
+    /// scroll view with nothing to scroll must not
+    /// swallow the wheel: on a short panel the wheel still adjusts the volume
+    /// (issue #22), exactly as it did before the panel could scroll.
+    private func isPointerOverScrollableScrollView(_ event: NSEvent) -> Bool {
         guard let rootView = popover.contentViewController?.view else { return false }
-        let point = rootView.convert(event.locationInWindow, from: nil)
-        var view = rootView.hitTest(point)
-        while let currentView = view {
-            if currentView is NSScrollView {
-                return true
-            }
-            view = currentView.superview
-        }
-        return false
+        return PanelScrollHitTesting.pointerIsOverScrollableScrollView(
+            at: rootView.convert(event.locationInWindow, from: nil),
+            in: rootView
+        )
     }
 
     private func resetVolumeScrollSession() {
         volumeScrollSession.reset()
+        brightnessScrollSession.reset()
+        audioInputScrollSession.reset()
     }
 
     func popoverDidClose(_ notification: Notification) {
+        panelLayoutMetrics.setPresented(false)
         panelActions.volumeListDisappeared()
         removePopoverDismissMonitor()
         removeVolumeScrollMonitor()
@@ -773,6 +918,16 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
         Self.openSystemSoundSettings()
     }
 
+    private func handleOpenSoundInputSettings() {
+        popover.performClose(nil)
+        Self.openSystemSettings(Self.soundInputSettingsURLs)
+    }
+
+    private func handleOpenDisplaySettings() {
+        popover.performClose(nil)
+        Self.openSystemSettings(Self.displaySettingsURLs)
+    }
+
     private func handleOpenKeyboardSettings() {
         popover.performClose(nil)
         Self.openSystemSettings(Self.keyboardSettingsURLs)
@@ -876,6 +1031,18 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
             return
         }
     }
+
+    static let displaySettingsURLs = [
+        "x-apple.systempreferences:com.apple.Displays-Settings.extension",
+        "x-apple.systempreferences:com.apple.preference.displays"
+    ]
+    .compactMap(URL.init(string:))
+
+    static let soundInputSettingsURLs = [
+        "x-apple.systempreferences:com.apple.Sound-Settings.extension?input",
+        "x-apple.systempreferences:com.apple.preference.sound?input"
+    ]
+    .compactMap(URL.init(string:))
 
     private static func openSystemSettings(_ urls: [URL]) {
         for url in urls where NSWorkspace.shared.open(url) {
