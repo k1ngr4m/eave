@@ -111,11 +111,13 @@ final class AirPodsInlineControlsTests: XCTestCase {
             }
             XCTAssertEqual(sliders.count, 1)
             let slider = try XCTUnwrap(sliders.first)
-            XCTAssertEqual(slider.doubleValue, 50)
-            XCTAssertEqual(slider.numberOfTickMarks, 11)
-            XCTAssertTrue(slider.allowsTickMarkValuesOnly)
-            XCTAssertEqual(slider.accessibilityValueDescription(), "50%")
-            XCTAssertGreaterThan(slider.bounds.width, 180)
+            // Eave draws the bar with the panel's own 0...1 slider; the strength
+            // is the whole-number percentage of it, stepped in tens.
+            XCTAssertEqual(slider.doubleValue * 100, 50, accuracy: 0.001)
+            XCTAssertEqual(AirPodsStrengthSlider.stepped(slider.doubleValue * 100), 50)
+            XCTAssertEqual(slider.accessibilityValue() as? String, "50%")
+            // The glyph slot, the percentage and the list indent take the rest.
+            XCTAssertGreaterThan(slider.bounds.width, 150)
             XCTAssertLessThan(host.bounds.height, 550, "Inline controls must fit a compact menu section")
             if let directory = ProcessInfo.processInfo.environment["AIRPODS_PREVIEW_DIR"] {
                 let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))

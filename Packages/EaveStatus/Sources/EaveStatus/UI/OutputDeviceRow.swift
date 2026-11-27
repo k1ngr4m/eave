@@ -187,7 +187,7 @@ struct OutputDeviceRow: View {
         }
 
         if showsAdaptiveBar, let controls {
-            AirPodsAdaptiveBar(model: controls)
+            AirPodsAdaptiveBar(model: controls, alignsWithDisclosure: showsExtraToggle)
                 .padding(.leading, contentLeading)
                 .padding(.top, 2)
         }

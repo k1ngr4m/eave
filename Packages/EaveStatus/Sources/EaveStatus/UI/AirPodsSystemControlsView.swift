@@ -478,11 +478,14 @@ struct AirPodsSystemControlsView: View {
     @ViewBuilder private var adaptiveControl: some View {
         if let value = model.snapshot.adaptive {
             VStack(alignment: .trailing, spacing: 4) {
-                AirPodsAdaptiveSlider(value: $adaptiveDraft, label: localization.string(.airPodsAdaptive))
-                    .frame(height: 28)
-                    .onAppear { adaptiveDraft = Double(value) }
-                    .onChange(of: value) { adaptiveDraft = Double($0) }
-                    .help(localization.string(.airPodsLessNoise) + " – " + localization.string(.airPodsMoreNoise))
+                AirPodsStrengthSlider(
+                    value: $adaptiveDraft,
+                    accessibilityLabel: localization.string(.airPodsAdaptive),
+                    isEnabled: !(model.busy || model.spatialWriting)
+                )
+                .onAppear { adaptiveDraft = Double(value) }
+                .onChange(of: value) { adaptiveDraft = Double($0) }
+                .help(localization.string(.airPodsLessNoise) + " – " + localization.string(.airPodsMoreNoise))
                 if Int(adaptiveDraft) != value {
                     Button(localization.string(.airPodsApply)) { model.setAdaptive(Int(adaptiveDraft)) }
                         .disabled(model.busy || model.spatialWriting)
@@ -598,133 +601,111 @@ struct AirPodsSystemControlsView: View {
 }
 
 /// A compact Adaptive Audio strength bar shown under the listening-mode row
-/// whenever the Adaptive mode is selected. It mirrors the Control Center slider
-/// without the surrounding section chrome, applies on release, and never reads
-/// the device itself — the model owns the write and the read-back.
+/// whenever the Adaptive mode is selected. It never reads the device itself:
+/// the model owns the write and the read-back, and nothing is written until the
+/// user lets go of the thumb.
 struct AirPodsAdaptiveBar: View {
     @ObservedObject var model: AirPodsSystemControlsModel
     @EnvironmentObject private var localization: Localization
     @State private var draft: Double = 50
 
+    /// `alignsWithDisclosure`: the row ends with the listening-mode row's
+    /// chevron, so the bar keeps that space free.
+    var alignsWithDisclosure = false
+
     var body: some View {
-        HStack(spacing: 6) {
-            // The slider is always present, but nothing is read or written until
-            // the user drags it. `setAdaptive` opens the AACP channel only then,
-            // so a passive panel open or a plain expansion never touches the
-            // Bluetooth control plane (#323).
-            AirPodsAdaptiveSlider(value: $draft, label: localization.string(.airPodsAdaptive), continuous: false)
-                .frame(height: AirPodsControlMetrics.capsuleHeight)
-                .disabled(model.busy || model.spatialWriting)
-                .onAppear { if let value = model.snapshot.adaptive { draft = Double(value) } }
-                .onChange(of: model.snapshot.adaptive) { value in
-                    if let value { draft = Double(value) }
-                }
-                .onChange(of: draft) { newDraft in
-                    let target = Int(newDraft)
-                    if let current = model.snapshot.adaptive, target == current { return }
-                    model.setAdaptive(target)
-                }
+        AirPodsStrengthSlider(
+            value: $draft,
+            accessibilityLabel: localization.string(.airPodsAdaptive),
+            isEnabled: !(model.busy || model.spatialWriting),
+            reservesDisclosureSpace: alignsWithDisclosure
+        ) { target in
+            // This is the one place the AACP channel is opened: only a user's
+            // own adjustment, never a passive panel open or an expansion.
+            model.setAdaptive(Int(target))
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(localization.string(.airPodsAdaptive))
+        .onAppear { if let value = model.snapshot.adaptive { draft = Double(value) } }
+        .onChange(of: model.snapshot.adaptive) { value in
+            if let value { draft = Double(value) }
+        }
+        .help(localization.string(.airPodsLessNoise) + " – " + localization.string(.airPodsMoreNoise))
     }
 }
 
-/// NSSlider preserves keyboard and VoiceOver adjustment while its cell draws
-/// the compact monochrome track and wide thumb used by Control Center.
-private struct AirPodsAdaptiveSlider: NSViewRepresentable {
+/// The Adaptive Audio strength control, drawn with the panel's own slider so it
+/// belongs with the volume and microphone rows: a leading glyph, a slim track,
+/// and the strength as a percentage.
+///
+/// The strength moves in steps of 10%, like the Control Center bar it stands in
+/// for. It is handed to `onCommit` once, when the gesture ends and the thumb
+/// has settled on a step different from the current one; nothing is written
+/// while the thumb is dragged.
+struct AirPodsStrengthSlider: View {
+    /// Strength in percent. A multiple of `step` whenever no gesture is active.
     @Binding var value: Double
-    let label: String
-    var continuous: Bool = true
-    @Environment(\.isEnabled) private var isEnabled
+    let accessibilityLabel: String
+    var isEnabled: Bool = true
+    /// Keeps the trailing space the listening-mode row's chevron occupies, so
+    /// the percentage ends where the capsules end.
+    var reservesDisclosureSpace = false
+    var onCommit: (Double) -> Void = { _ in }
 
-    func makeNSView(context: Context) -> NSSlider {
-        let slider = ScrollableAdaptiveSlider()
-        slider.cell = AirPodsAdaptiveSliderCell()
-        slider.minValue = 0
-        slider.maxValue = 100
-        slider.numberOfTickMarks = 11
-        slider.allowsTickMarkValuesOnly = true
-        slider.isContinuous = continuous
-        slider.target = context.coordinator
-        slider.action = #selector(Coordinator.changed(_:))
-        return slider
-    }
+    static let step: Double = 10
 
-    func updateNSView(_ slider: NSSlider, context: Context) {
-        context.coordinator.value = $value
-        slider.doubleValue = value
-        slider.isEnabled = isEnabled
-        slider.setAccessibilityLabel(label)
-        slider.setAccessibilityValueDescription("\(Int(value))%")
-    }
+    /// Where the thumb is while a gesture is active; `nil` otherwise.
+    @State private var dragged: Double?
 
-    func makeCoordinator() -> Coordinator { Coordinator(value: $value) }
+    private var shown: Double { dragged ?? value }
 
-    @MainActor final class Coordinator: NSObject {
-        var value: Binding<Double>
-        init(value: Binding<Double>) { self.value = value }
-        @objc func changed(_ sender: NSSlider) { value.wrappedValue = sender.doubleValue }
-    }
-}
-
-/// NSSlider that also responds to the mouse wheel / trackpad scroll: each notch
-/// moves one tick mark (10%) and fires the action, so the Adaptive strength can be
-/// nudged without dragging. A disabled slider passes the event through so the
-/// panel keeps scrolling normally.
-private final class ScrollableAdaptiveSlider: NSSlider, ScrollWheelHandlingView {
-    override func scrollWheel(with event: NSEvent) {
-        guard isEnabled else {
-            super.scrollWheel(with: event)
-            return
-        }
-        let delta = event.scrollingDeltaY
-        guard delta != 0 else { return }
-        let direction: Double = delta > 0 ? 1 : -1
-        let stepped = ((doubleValue / 10).rounded() + direction) * 10
-        let clamped = min(max(stepped, minValue), maxValue)
-        guard clamped != doubleValue else { return }
-        doubleValue = clamped
-        sendAction(action, to: target)
-    }
-}
-
-private final class AirPodsAdaptiveSliderCell: NSSliderCell {
-    override func drawTickMarks() {}
-
-    /// Track and knob scale to the actual control height so the bar can match the
-    /// compact capsule height without the drawing running past its bounds.
-    private var barHeight: CGFloat { min(26, controlView?.bounds.height ?? 26) }
-
-    override func drawBar(inside rect: NSRect, flipped: Bool) {
-        guard let view = controlView else { return }
-        let height = barHeight
-        let radius = height / 2
-        let track = NSRect(x: 0, y: (view.bounds.height - height) / 2, width: view.bounds.width, height: height)
-        NSColor.labelColor.withAlphaComponent(0.12).setFill()
-        NSBezierPath(roundedRect: track, xRadius: radius, yRadius: radius).fill()
-        let icon = min(12, height * 12 / 26)
-        for (symbol, x) in [("circle.dotted", track.minX + 8), ("circle", track.maxX - icon - 8)] {
-            NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(paletteColors: [.labelColor]))?
-                .draw(in: NSRect(x: x, y: track.midY - icon / 2, width: icon, height: icon))
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(nsImage: AirPodsControlSymbols.image("person.and.sparkles.fill"))
+                .renderingMode(.template)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 15, height: 15)
+                .frame(width: PanelSummaryActionMetrics.leadingGlyphSlot)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            PanelLevelSlider(
+                value: Binding(
+                    get: { shown / 100 },
+                    set: { dragged = $0 * 100 }
+                ),
+                isEnabled: isEnabled,
+                accessibilityLabel: accessibilityLabel,
+                accessibilityValue: "\(Int(value))%",
+                onEditingChanged: { editing in
+                    if editing {
+                        dragged = value
+                        return
+                    }
+                    // The slider reports where the thumb was let go just before
+                    // the gesture ends, so the drag position is final here.
+                    guard let dragged else { return }
+                    self.dragged = nil
+                    let settled = Self.stepped(dragged)
+                    guard settled != value else { return }
+                    value = settled
+                    onCommit(settled)
+                },
+                height: PanelLevelSliderMetrics.compactSlotHeight,
+                barHeight: PanelLevelSliderMetrics.compactBarHeight
+            )
+            Text("\(Int(Self.stepped(shown)))%")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(minWidth: 34, alignment: .trailing)
+                .accessibilityHidden(true)
+            if reservesDisclosureSpace {
+                Color.clear.frame(width: 24, height: 1)
+            }
         }
     }
 
-    override func knobRect(flipped: Bool) -> NSRect {
-        guard let view = controlView else { return super.knobRect(flipped: flipped) }
-        let height = barHeight
-        let width = height * 40 / 26
-        return NSRect(x: (view.bounds.width - width) * CGFloat(doubleValue / 100),
-                      y: (view.bounds.height - height) / 2, width: width, height: height)
-    }
-
-    override func drawKnob(_ knobRect: NSRect) {
-        NSColor.white.setFill()
-        let radius = min(12, (knobRect.height - 2) / 2)
-        NSBezierPath(roundedRect: knobRect.insetBy(dx: 1, dy: 1), xRadius: radius, yRadius: radius).fill()
-        AirPodsControlSymbols.image("person.and.sparkles.fill")
-            .withSymbolConfiguration(.init(paletteColors: [.black]))?
-            .draw(in: NSRect(x: knobRect.midX - 8, y: knobRect.midY - 8, width: 16, height: 16))
+    /// The step a strength in percent settles on, within 0...100.
+    static func stepped(_ percent: Double) -> Double {
+        guard percent.isFinite else { return 0 }
+        return min(100, max(0, (percent / step).rounded() * step))
     }
 }

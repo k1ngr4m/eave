@@ -142,7 +142,7 @@ struct AirPodsSpatialConversationView: View {
                         .allowsHitTesting(false)
                     if options.isEmpty {
                         if loaded {
-                            unavailableCapsule(for: group)
+                            unavailableLabel
                         } else {
                             ProgressView().controlSize(.mini)
                                 .frame(height: AirPodsControlMetrics.capsuleHeight)
@@ -216,31 +216,18 @@ struct AirPodsSpatialConversationView: View {
         }
     }
 
-    /// The "unavailable" stand-in an unsupported read leaves behind: a single
-    /// disabled capsule in the same shape as a real option, never a Button, so
-    /// it cannot be activated. This is what keeps a supported model's group
-    /// visible (as "not available") when no media client is playing.
-    private func unavailableCapsule(for group: AirPodsSystemControls.Group) -> some View {
-        let symbol = group == .spatial ? "person.spatialaudio.stereo.fill" : "person.wave.2.fill"
-        return HStack(spacing: 3) {
-            Image(nsImage: AirPodsControlSymbols.image(symbol))
-                .renderingMode(.template)
-                .resizable()
-                .scaledToFit()
-                .frame(width: 13, height: 13)
-                .accessibilityHidden(true)
-            Text(localization.string(.airPodsNotAvailable))
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .allowsTightening(true)
-        }
-        .font(.caption)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .frame(height: AirPodsControlMetrics.capsuleHeight)
-        .background(Capsule().fill(Color.secondary.opacity(0.10)))
-        .foregroundStyle(.secondary)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(localization.string(.airPodsNotAvailable))
+    /// The "unavailable" stand-in a read that found nothing leaves behind: a
+    /// quiet line of text in the place the options would take. It is never a
+    /// Button, so it cannot be activated, and never a capsule, so it does not
+    /// read as a control that refuses to work. This is what keeps a supported
+    /// model's group visible (as "not available") when no media client is
+    /// playing.
+    private var unavailableLabel: some View {
+        Text(localization.string(.airPodsNotAvailable))
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .frame(height: AirPodsControlMetrics.capsuleHeight, alignment: .leading)
+            .accessibilityLabel(localization.string(.airPodsNotAvailable))
     }
 }
