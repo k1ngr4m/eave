@@ -643,6 +643,22 @@ class MusicManager: ObservableObject {
     @Published var showLyrics: Bool = false
     @Published var currentLyricIndex: Int = -1
 
+    // MARK: - Browser Subtitles
+    /// The subtitle line currently delivered by the Eave browser extension,
+    /// while a supported browser is the active media source. While this is set
+    /// it *is* the lyric surface: a single timed line stands in for `syncedLyrics`
+    /// so every lyrics display shows it without browser-specific views.
+    @Published private(set) var browserSubtitleText: String?
+    var isShowingBrowserSubtitle: Bool { browserSubtitleText != nil }
+    /// The caption can sit unchanged between lines, and a site with captions
+    /// off simply stops sending, so silence -- not emptiness -- is what ends
+    /// the subtitle. Renewed by every message from the extension.
+    private var browserSubtitleGraceWork: DispatchWorkItem?
+    private static let browserSubtitleGraceInterval: TimeInterval = 5
+    /// How quickly the subtitle gives way once the page reports captions are
+    /// actually off (as opposed to a gap between lines, which keeps holding).
+    private static let browserSubtitleOffGraceInterval: TimeInterval = 2
+
     // Task used to periodically sync displayed lyric with playback position
     private var lyricSyncTask: Task<Void, Never>?
     private var lyricsFetchTask: Task<Void, Never>?
@@ -757,6 +773,14 @@ class MusicManager: ObservableObject {
 
         // Observe Pear Desktop launch/terminate for auto-detection
         setupPearDesktopAutoDetection()
+
+        // Construct the browser subtitles bridge so its socket server and
+        // on-disk support are in place while a browser video plays. The
+        // manager owns its own Defaults observation; touching the singleton
+        // here is only what gets it built at launch instead of at first
+        // settings visit. Its publisher closures reach back to this class on
+        // the main loop, after init completes, so construction does not cycle.
+        _ = BrowserSubtitleManager.shared
 
         Task { @MainActor in
             // Check if Pear Desktop is already running at startup
@@ -1069,6 +1093,13 @@ class MusicManager: ObservableObject {
 
         if state.bundleIdentifier != self.bundleIdentifier {
             self.bundleIdentifier = state.bundleIdentifier
+            // Subtitles belong to the browser that sent them. Handing the
+            // lyric surface back when another source takes over also covers
+            // the browser reporting no media at all.
+            if isShowingBrowserSubtitle,
+               !BrowserSubtitles.supportedBrowserBundleIDs.contains(state.bundleIdentifier) {
+                clearBrowserSubtitle(restoreLyrics: true)
+            }
         }
 
         if repeatModeChanged && !sourceOwnsPlaybackModes {
@@ -1095,7 +1126,7 @@ class MusicManager: ObservableObject {
         }
 
         // Manage lyric sync task based on playback/lyrics availability
-        if Defaults[.enableLyrics] && !self.syncedLyrics.isEmpty {
+        if Defaults[.enableLyrics] && !self.syncedLyrics.isEmpty && !self.isShowingBrowserSubtitle {
             // Ensure syncing runs while lyrics are enabled
             startLyricSync()
         } else {
@@ -1856,6 +1887,12 @@ class MusicManager: ObservableObject {
     }
 
     private func prepareLyricsForCurrentTrack(forceFetch: Bool = false, prioritizeVisibleResult: Bool = false) {
+        // While a browser subtitle is on the lyric surface, a metadata-driven
+        // fetch for the video title would only race the next caption line for
+        // the same state. Clearing the subtitle re-runs this method, which is
+        // how the normal pipeline takes the surface back.
+        guard !isShowingBrowserSubtitle else { return }
+
         // `enableLyrics` reached only as far as the display: with lyrics switched
         // off the placeholder was suppressed, but the track title and artist were
         // still sent to LRCLIB on every track change, and nothing consumed the
@@ -2039,6 +2076,10 @@ class MusicManager: ObservableObject {
     }
 
     func applyLyricsToDisplay(_ resolution: LyricsResolution) {
+        // Fetches started before a subtitle took the surface still complete
+        // afterwards; their result must not displace the caption line that is
+        // showing. Clearing the subtitle refetches normally.
+        guard !isShowingBrowserSubtitle else { return }
         originalLyrics = resolution
         let script = Defaults[.lyricsScript]
         let lyrics = script == .original ? resolution.lines : resolution.lines.map {
@@ -2064,6 +2105,9 @@ class MusicManager: ObservableObject {
     }
 
     func updateCurrentLyric(for elapsedTime: TimeInterval) {
+        // The browser subtitle owns the surface while it stands; the time-based
+        // search would just fight it for `currentLyricIndex`.
+        guard !isShowingBrowserSubtitle else { return }
         guard !syncedLyrics.isEmpty else { return }
 
         // Untimed lyrics have no line to point at. Leaving the index at -1 is
@@ -2102,6 +2146,79 @@ class MusicManager: ObservableObject {
         if currentLyrics != newText {
             currentLyrics = newText
         }
+    }
+
+    // MARK: - Browser Subtitles
+
+    /// Delivers one message from the browser extension.
+    ///
+    /// `text` non-empty is a new caption line; `nil` (or empty) is the
+    /// extension saying the site currently shows no caption. A gap must not
+    /// immediately hand the surface back -- captions blink off between lines
+    /// -- so either message only restarts the grace clock, and it is silence
+    /// past the clock that settles the subtitle. `captionsOff` marks the page
+    /// as having no caption state at all (CC turned off), which clears fast.
+    func renewBrowserSubtitle(_ text: String?, captionsOff: Bool = false) {
+        browserSubtitleGraceWork?.cancel()
+        let graceWork = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            // The viewer explicitly turned captions off: give up at once.
+            if captionsOff {
+                self.clearBrowserSubtitle(restoreLyrics: true)
+                return
+            }
+            // Plain silence while the browser keeps playing is what a
+            // background-throttled tab looks like: Chrome stretches a hidden
+            // page's timers, so heartbeats arrive late while the video runs
+            // on. Freezing on the last known line beats swapping the lyric
+            // surface to "No lyrics found" between throttled ticks. The hold
+            // ends on pause, on the source leaving the browser, or on an
+            // explicit captionsOff.
+            if self.isPlaying,
+               let current = self.bundleIdentifier,
+               BrowserSubtitles.supportedBrowserBundleIDs.contains(current) {
+                self.renewBrowserSubtitle(nil)
+            } else {
+                self.clearBrowserSubtitle(restoreLyrics: true)
+            }
+        }
+        browserSubtitleGraceWork = graceWork
+        let interval = captionsOff
+            ? Self.browserSubtitleOffGraceInterval
+            : Self.browserSubtitleGraceInterval
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + interval,
+            execute: graceWork
+        )
+
+        guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty
+        else { return }
+
+        // The extension resends the same line as a heartbeat; writing it again
+        // would regenerate the LyricLine ID and repaint every lyrics view.
+        guard trimmed != browserSubtitleText else { return }
+        browserSubtitleText = trimmed
+
+        // One timed line is all a browser caption ever carries. Presenting it
+        // through the normal lyric state is what makes every lyrics display
+        // -- notch, pinned rows, lock screen, minimal view -- show it.
+        stopLyricSync()
+        syncedLyrics = [LyricLine(timestamp: 0, text: trimmed)]
+        lyricsAvailability = .timed
+        currentLyricIndex = 0
+        currentLyrics = trimmed
+    }
+
+    /// Ends the subtitle and, unless asked not to, returns the surface to the
+    /// normal lyrics pipeline for whatever is playing now.
+    func clearBrowserSubtitle(restoreLyrics: Bool) {
+        browserSubtitleGraceWork?.cancel()
+        browserSubtitleGraceWork = nil
+        guard isShowingBrowserSubtitle else { return }
+        browserSubtitleText = nil
+        guard restoreLyrics else { return }
+        prepareLyricsForCurrentTrack(prioritizeVisibleResult: Defaults[.enableLyrics])
     }
 
     // Start a background task that periodically updates the displayed lyric
@@ -2235,6 +2352,9 @@ class MusicManager: ObservableObject {
     /// when there is no line to sweep, so the caller draws an unstarted line
     /// rather than a fully swept one.
     func currentLyricSweepProgress(at date: Date = Date()) -> Double {
+        // A caption line has no known end, so a sweep computed against the
+        // song duration would crawl across it; the line is simply lit instead.
+        guard !isShowingBrowserSubtitle else { return 0 }
         guard let window = lyricWindow(at: currentLyricIndex) else { return 0 }
         let elapsed = lyricPlaybackPosition(at: date) - window.start
         return min(max(elapsed / (window.end - window.start), 0), 1)

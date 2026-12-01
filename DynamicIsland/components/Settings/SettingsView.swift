@@ -3393,6 +3393,8 @@ struct Media: View {
 
 
     @ObservedObject private var musicManager = MusicManager.shared
+    @ObservedObject private var browserSubtitles = BrowserSubtitleManager.shared
+    @Default(.browserSubtitlesEnabled) private var browserSubtitlesEnabled
 
     private var isAppleMusicActive: Bool {
         musicManager.bundleIdentifier == "com.apple.Music"
@@ -3614,6 +3616,42 @@ struct Media: View {
                             : ""
                 )
                 .settingsHighlight(id: highlightID("Show lyrics"))
+
+                Defaults.Toggle(key: .browserSubtitlesEnabled) {
+                    Label("Show browser video subtitles as lyrics", systemImage: "captions.bubble")
+                }
+                .help(
+                    "While a supported browser (Chrome, Edge, Brave, Arc) plays a video, the subtitle line the page is showing appears on the lyric surface."
+                )
+                .settingsHighlight(id: highlightID("Show browser video subtitles as lyrics"))
+
+                if browserSubtitlesEnabled {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Button("Open extension folder") {
+                                browserSubtitles.revealExtensionFolder()
+                            }
+                            Button("Reinstall native bridge") {
+                                browserSubtitles.installSupport()
+                            }
+                            Spacer()
+                            if browserSubtitles.clientCount > 0 {
+                                Label("Extension connected", systemImage: "checkmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.green)
+                            } else {
+                                Text("Extension not connected")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Text("Load the unpacked extension from ~/Library/Application Support/Eave/ChromeExtension at chrome://extensions (Developer mode on). While a browser video plays, its subtitle line then appears wherever lyrics do.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .settingsHighlight(id: highlightID("Browser subtitles setup"))
+                }
 
                 Group {
                     SettingsSegmentedPicker(

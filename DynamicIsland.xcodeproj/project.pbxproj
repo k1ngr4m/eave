@@ -21,6 +21,11 @@
 		7E61181C2E24071E0050006C /* MacroVisionKit in Frameworks */ = {isa = PBXBuildFile; productRef = 146BC4362D366E9B0047C66A /* MacroVisionKit */; };
 		7E6856482EA963FD00D261F5 /* Lock.json in Resources */ = {isa = PBXBuildFile; fileRef = 7E6856472EA963FD00D261F5 /* Lock.json */; };
 		7E8130402E3FB40500E08F3F /* mediaremote-adapter.pl in Resources */ = {isa = PBXBuildFile; fileRef = 7E81303D2E3FB40500E08F3F /* mediaremote-adapter.pl */; };
+		C0DEEA5E00000000000000A1 /* manifest.json in Resources */ = {isa = PBXBuildFile; fileRef = C0DEEA5E00000000000000A2 /* manifest.json */; };
+		C0DEEA5E00000000000000B1 /* background.js in Resources */ = {isa = PBXBuildFile; fileRef = C0DEEA5E00000000000000B2 /* background.js */; };
+		C0DEEA5E00000000000000C1 /* content.js in Resources */ = {isa = PBXBuildFile; fileRef = C0DEEA5E00000000000000C2 /* content.js */; };
+		C0DEEA5E00000000000000D1 /* eave-native-host.pl in Resources */ = {isa = PBXBuildFile; fileRef = C0DEEA5E00000000000000D2 /* eave-native-host.pl */; };
+		C0DEEA5E00000000000000E1 /* injected-main.js in Resources */ = {isa = PBXBuildFile; fileRef = C0DEEA5E00000000000000E2 /* injected-main.js */; };
 		7E8840D72E9A346700C5CB8C /* Dog waiting.json in Resources */ = {isa = PBXBuildFile; fileRef = 7E8840D62E9A346700C5CB8C /* Dog waiting.json */; };
 		7E8840D92E9A347000C5CB8C /* Moody Dog.json in Resources */ = {isa = PBXBuildFile; fileRef = 7E8840D82E9A347000C5CB8C /* Moody Dog.json */; };
 		7E8840DB2E9A347800C5CB8C /* Orange Cat Peeping.json in Resources */ = {isa = PBXBuildFile; fileRef = 7E8840DA2E9A347800C5CB8C /* Orange Cat Peeping.json */; };
@@ -94,6 +99,11 @@
 		7E25ECA42E6C6E7800700E72 /* DisplayServices.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = DisplayServices.framework; path = /System/Library/PrivateFrameworks/DisplayServices.framework; sourceTree = "<absolute>"; };
 		7E6856472EA963FD00D261F5 /* Lock.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = Lock.json; sourceTree = "<group>"; };
 		7E81303D2E3FB40500E08F3F /* mediaremote-adapter.pl */ = {isa = PBXFileReference; lastKnownFileType = text.script.perl; path = "mediaremote-adapter.pl"; sourceTree = "<group>"; };
+		C0DEEA5E00000000000000A2 /* manifest.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = manifest.json; sourceTree = "<group>"; };
+		C0DEEA5E00000000000000B2 /* background.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = background.js; sourceTree = "<group>"; };
+		C0DEEA5E00000000000000C2 /* content.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = content.js; sourceTree = "<group>"; };
+		C0DEEA5E00000000000000D2 /* eave-native-host.pl */ = {isa = PBXFileReference; lastKnownFileType = text.script.perl; path = eave-native-host.pl; sourceTree = "<group>"; };
+		C0DEEA5E00000000000000E2 /* injected-main.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = injected-main.js; sourceTree = "<group>"; };
 		7E8840D62E9A346700C5CB8C /* Dog waiting.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "Dog waiting.json"; sourceTree = "<group>"; };
 		7E8840D82E9A347000C5CB8C /* Moody Dog.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "Moody Dog.json"; sourceTree = "<group>"; };
 		7E8840DA2E9A347800C5CB8C /* Orange Cat Peeping.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "Orange Cat Peeping.json"; sourceTree = "<group>"; };
@@ -263,6 +273,18 @@
 			path = "mediaremote-adapter";
 			sourceTree = "<group>";
 		};
+		C0DEEA5E0000000000000003 /* chrome-extension */ = {
+			isa = PBXGroup;
+			children = (
+				C0DEEA5E00000000000000A2 /* manifest.json */,
+				C0DEEA5E00000000000000B2 /* background.js */,
+				C0DEEA5E00000000000000C2 /* content.js */,
+				C0DEEA5E00000000000000D2 /* eave-native-host.pl */,
+				C0DEEA5E00000000000000E2 /* injected-main.js */,
+			);
+			path = chrome-extension;
+			sourceTree = "<group>";
+		};
 		7E81304F2E3FB42700E08F3F /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
@@ -314,6 +336,7 @@
 				7E8840D52E9A341F00C5CB8C /* LottieAnimations */,
 				7E81304F2E3FB42700E08F3F /* Frameworks */,
 				7E81303F2E3FB40500E08F3F /* mediaremote-adapter */,
+				C0DEEA5E0000000000000003 /* chrome-extension */,
 				F54406E92CD4987A00C7AFD9 /* DynamicIsland */,
 				F54406E82CD4987A00C7AFD9 /* Products */,
 				BF9102C8771E45168EF97D18 /* DynamicIslandUITests */,
@@ -489,6 +512,11 @@
 			files = (
 				7E9918722EFDAE5B002EDFD5 /* MediaRemoteAdapter.framework in Resources */,
 				7E8130402E3FB40500E08F3F /* mediaremote-adapter.pl in Resources */,
+				C0DEEA5E00000000000000A1 /* manifest.json in Resources */,
+				C0DEEA5E00000000000000B1 /* background.js in Resources */,
+				C0DEEA5E00000000000000C1 /* content.js in Resources */,
+				C0DEEA5E00000000000000D1 /* eave-native-host.pl in Resources */,
+				C0DEEA5E00000000000000E1 /* injected-main.js in Resources */,
 				7E6856482EA963FD00D261F5 /* Lock.json in Resources */,
 				A70F1A012F90000100F1A001 /* FingerprintScan.json in Resources */,
 				7E8840D92E9A347000C5CB8C /* Moody Dog.json in Resources */,

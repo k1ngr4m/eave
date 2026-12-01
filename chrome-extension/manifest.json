@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "Eave Subtitles",
+  "version": "1.0.0",
+  "description": "Sends the currently displayed video subtitle line to the Eave app.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqUecDKB3vi7xlH9pnuoeZAVHkyVEce1X+BNqcc2MTBszcnkdotLvS8U+ZQDZK5nzoqoPxfjXgd3EtBe8MDRteizH7pPpKxZXQL2cog7+dBfaReGgHrj1tZ7xpri7dczDuoln/ckhW8nvMxEbZEjhMSrueYnkthl4UTYWUhsYLo8d8Ee4I5BrChwnvFRhGRD0s5GgQy5KvnUDy8EnIY/QKSZFVlwt9JTahmH5VjEk1NLadKQCEYJkNnDbdWteBV0L+gse8f2Y8Oq3KFneGbqohexKlmSD4OLDofNR+rAwatnWAbt26yZYCecgaHA4mUj4IQyE8nrmUIcrgbUMX2oVTQIDAQAB",
+  "permissions": ["nativeMessaging"],
+  "action": {},
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["injected-main.js"],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true
+    },
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ]
+}

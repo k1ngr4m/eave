@@ -1301,6 +1301,11 @@ extension Defaults.Keys {
     static let lyricsPanelOffset = Key<CGFloat>("lyricsPanelOffset", default: 0)
     static let showLiveCanvasInDynamicIsland = Key<Bool>("showLiveCanvasInDynamicIsland", default: false)
 
+    // MARK: Browser Subtitles
+    /// Receives the current subtitle line of browser videos through the Eave
+    /// extension and shows it on the lyric surface while a browser plays.
+    static let browserSubtitlesEnabled = Key<Bool>("browserSubtitlesEnabled", default: false)
+
     // MARK: Idle States
     static let lastPlayedTrack = Key<LastPlayedTrack?>("lastPlayedTrack", default: nil)
     
