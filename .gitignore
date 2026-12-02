@@ -220,3 +220,4 @@ __pycache__/
 !tests/test_battery_settings.py
 
 !tests/test_focus_system_state.py
+scripts/chrome-extension-pub.der

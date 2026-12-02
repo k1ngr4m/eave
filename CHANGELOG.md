@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-02
+
+- Add browser video subtitle lyrics support with `BrowserSubtitleManager`, a companion Chrome extension, native messaging bridge, and settings status controls.
+- Add local Cursor transcript usage aggregation (`CursorTranscriptReader`), stream-based JSONL usage accumulation, and updated bundled LLM pricing data.
+- Extend power mode controls with High Power Mode, disable-sleep management and diagnostics, high-performance mode monitoring, and privileged helper improvements.
+- Rework status icon center source selection into explicit single-select choices, add per-state battery top badge and color customization, and move battery details into a dedicated Stats native popover.
+- Improve Bluetooth audio listening-mode and DDC volume coordination and refactor the AirPods adaptive strength slider and unavailable placeholder display.
+- Polish notch idle home and media views with a weather/calendar/battery glance column, last-played one-tap resume, custom music animations, and simplified adaptive notch sizing controls.
+- Reorganize Settings with a module registry, feature gallery, unified floating tab bar, dedicated Media and HUD & OSD pages, live notch home appearance preview, and refined cards, sliders, and shortcut recording; remove the custom application icon library.
+- Optimize clipboard search caching, background thumbnail generation, history persistence, file previews, focus handoff, animations, and accidental-dismissal prevention.
+
 ## [0.2.0] - 2026-10-20
 
 - Add clipboard history with text, images, files, richer paste formats, OCR search, and application exclusions.
