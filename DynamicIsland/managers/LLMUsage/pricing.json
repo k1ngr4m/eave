@@ -974,9 +974,9 @@
       "id": "openai/gpt-oss-120b",
       "name": "OpenAI: gpt-oss-120b",
       "pricing": {
-        "prompt": "0.00000005",
-        "completion": "0.00000025",
-        "cache_read": "0.00000005",
+        "prompt": "0.00000003",
+        "completion": "0.000000187",
+        "cache_read": "0.00000003",
         "cache_write": ""
       }
     },
@@ -1021,5 +1021,5 @@
       }
     }
   ],
-  "last_updated": "2026-12-01T14:56:29Z"
+  "last_updated": "2026-12-02T20:39:52Z"
 }
