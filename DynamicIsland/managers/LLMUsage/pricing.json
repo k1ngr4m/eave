@@ -421,6 +421,16 @@
       }
     },
     {
+      "id": "google/gemini-nano-banana-3",
+      "name": "Google: Nano Banana 3",
+      "pricing": {
+        "prompt": "0.0000015",
+        "completion": "0.0000075",
+        "cache_read": "",
+        "cache_write": ""
+      }
+    },
+    {
       "id": "google/gemini-omni-1.1-flash",
       "name": "Google: Gemini Omni 1.1 Flash",
       "pricing": {
@@ -1031,5 +1041,5 @@
       }
     }
   ],
-  "last_updated": "2026-12-08T10:13:53Z"
+  "last_updated": "2026-12-09T10:15:35Z"
 }
