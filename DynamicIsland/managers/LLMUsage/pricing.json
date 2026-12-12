@@ -941,6 +941,16 @@
       }
     },
     {
+      "id": "openai/gpt-6.3-astra",
+      "name": "OpenAI: GPT-6.3 Astra",
+      "pricing": {
+        "prompt": "0.000008",
+        "completion": "0.00004",
+        "cache_read": "0.0000004",
+        "cache_write": "0.00001"
+      }
+    },
+    {
       "id": "openai/gpt-audio",
       "name": "OpenAI: GPT Audio",
       "pricing": {
@@ -1001,5 +1011,5 @@
       }
     }
   ],
-  "last_updated": "2026-12-11T14:06:31Z"
+  "last_updated": "2026-12-12T14:01:35Z"
 }
