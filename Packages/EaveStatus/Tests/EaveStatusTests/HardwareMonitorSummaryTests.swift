@@ -24,13 +24,17 @@ final class HardwareMonitorSummaryTests: XCTestCase {
                              source: .ioStorage, availability: availability)
     }
 
-    private func diskItem(_ snapshot: HardwareMetricsSnapshot) -> HardwareSummaryMetricPresentation {
-        HardwareMonitorSummaryPresentation.items(snapshot: snapshot, localization: localization())
+    private func diskItem(_ snapshot: HardwareMetricsSnapshot,
+                          style: SpeedUnitStyle = .standard) -> HardwareSummaryMetricPresentation {
+        HardwareMonitorSummaryPresentation.items(snapshot: snapshot, localization: localization(),
+                                                 speedUnitStyle: style)
             .first { $0.metric == .disk }!
     }
 
-    private func item(_ metric: HardwareSummaryMetric, _ snapshot: HardwareMetricsSnapshot) -> HardwareSummaryMetricPresentation {
-        HardwareMonitorSummaryPresentation.items(snapshot: snapshot, localization: localization())
+    private func item(_ metric: HardwareSummaryMetric, _ snapshot: HardwareMetricsSnapshot,
+                      style: SpeedUnitStyle = .standard) -> HardwareSummaryMetricPresentation {
+        HardwareMonitorSummaryPresentation.items(snapshot: snapshot, localization: localization(),
+                                                 speedUnitStyle: style)
             .first { $0.metric == metric }!
     }
 
@@ -113,11 +117,38 @@ final class HardwareMonitorSummaryTests: XCTestCase {
         XCTAssertEqual(item(.download, snapshot).unitText, "GB/s")
     }
 
-    func testNetworkRealZeroShowsZeroKilobytes() {
+    func testNetworkRealZeroAndSubKilobyteShowBytes() {
         var snapshot = HardwareMetricsSnapshot.empty
         snapshot.samples[.networkDownload] = rate(0)
         XCTAssertEqual(item(.download, snapshot).valueText, "0")
-        XCTAssertEqual(item(.download, snapshot).unitText, "KB/s")
+        XCTAssertEqual(item(.download, snapshot).unitText, "B/s")
+        snapshot.samples[.networkDownload] = rate(24)
+        XCTAssertEqual(item(.download, snapshot).valueText, "24")
+        XCTAssertEqual(item(.download, snapshot).unitText, "B/s")
+    }
+
+    func testNetworkUnitStyleCompactUsesOneLetterSuffix() {
+        var snapshot = HardwareMetricsSnapshot.empty
+        snapshot.samples[.networkDownload] = rate(12_500_000)
+        let compact = item(.download, snapshot, style: .compact)
+        XCTAssertEqual(compact.valueText, "12.5")
+        XCTAssertEqual(compact.unitText, "M/s")
+        XCTAssertEqual(compact.accessibilityValue, "12.5 MB/s")
+
+        let minimal = item(.download, snapshot, style: .minimal)
+        XCTAssertEqual(minimal.valueText, "12.5")
+        XCTAssertEqual(minimal.unitText, "M")
+        XCTAssertEqual(minimal.accessibilityValue, "12.5 MB/s")
+    }
+
+    func testDiskUnitStyleFollowsTheSameChoice() {
+        var snapshot = HardwareMetricsSnapshot.empty
+        snapshot.samples[.diskRead] = rate(2_000_000)
+        snapshot.samples[.diskWrite] = rate(500_000)
+        let compact = diskItem(snapshot, style: .compact)
+        XCTAssertEqual(compact.unitText, "M/s")
+        let minimal = diskItem(snapshot, style: .minimal)
+        XCTAssertEqual(minimal.unitText, "M")
     }
 
     // MARK: - Disk total
@@ -145,13 +176,13 @@ final class HardwareMonitorSummaryTests: XCTestCase {
         XCTAssertTrue(disk.help.contains("13.4 MB/s"))
     }
 
-    func testDiskBothRealZeroShowsZero() {
+    func testDiskBothRealZeroShowsZeroBytes() {
         var snapshot = HardwareMetricsSnapshot.empty
         snapshot.samples[.diskRead] = rate(0)
         snapshot.samples[.diskWrite] = rate(0)
         let disk = diskItem(snapshot)
         XCTAssertEqual(disk.valueText, "0")
-        XCTAssertEqual(disk.unitText, "KB/s")
+        XCTAssertEqual(disk.unitText, "B/s")
     }
 
     func testDiskMissingDirectionIsNotCalledTotal() {

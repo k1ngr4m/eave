@@ -9,8 +9,8 @@ final class PowerModeServiceTests: XCTestCase {
             let service = PowerModeService(runner: FixedPmsetRunner(observed: observed))
             let replied = expectation(description: "The helper replies")
             service.setLowPowerMode(true) { value, error in
-                XCTAssertEqual(error == nil, observed == true)
-                if error == nil { XCTAssertTrue(value) }
+                XCTAssertNil(error)
+                XCTAssertEqual(value, observed ?? true)
                 replied.fulfill()
             }
             let result = await XCTWaiter.fulfillment(of: [replied], timeout: 2)

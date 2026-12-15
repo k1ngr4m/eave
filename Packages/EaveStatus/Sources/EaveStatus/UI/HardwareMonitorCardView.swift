@@ -65,7 +65,7 @@ enum HardwareMonitorTile: CaseIterable, Equatable {
         case .gpu: .hardwareMonitorGPU
         case .memory: .hardwareMonitorMemory
         case .temperature: .hardwareMonitorTemperature
-        case .batteryTemperature: .hardwareMonitorBattery
+        case .batteryTemperature: .hardwareMonitorBatteryTemperature
         case .fan: .hardwareMonitorFan
         case .download: .hardwareMonitorDownload
         case .upload: .hardwareMonitorUpload
@@ -139,8 +139,9 @@ struct HardwareMetricTilePresentation: Equatable {
             case .uploadSpeed:
                 return make(metric: .upload, sample: snapshot.networkUpload, localization: localization,
                             tint: tint, capMbps: speedCapsMbps[.uploadSpeed])
-            case .volume, .wifiSignal, .batteryLevel:
-                // Status-snapshot readings are never card tiles.
+            case .volume, .wifiSignal, .batteryLevel, .memoryPressure, .cpuFrequency:
+                // Status-snapshot readings (and the centre-only CPU clock) are
+                // never card tiles.
                 return nil
             }
         }

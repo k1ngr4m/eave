@@ -32,38 +32,19 @@ enum BatteryGapContent: Equatable, Sendable {
     case empty
 }
 
-enum WiFiSummaryAction: Equatable, Sendable {
-    case openDetails
-    case requestNameAccess
-    case openLocationSettings
-}
-
 enum StatusMappings {
     static func wifiBars(rssi: Int?) -> Int {
         guard let rssi else { return 0 }
         switch rssi {
         // Parentheses are required for this negative partial range in Swift 6.
-        case (-60)...:
+        case (-70)...:
             return 3
-        case -78 ... -61:
+        case -78 ... -71:
             return 2
         case -88 ... -79:
             return 1
         default:
             return 0
-        }
-    }
-
-    static func wifiSummaryAction(for wifi: WiFiStatus) -> WiFiSummaryAction {
-        guard wifi.state.isNetworkAssociated else { return .openDetails }
-
-        switch wifi.nameAccess {
-        case .authorized:
-            return .openDetails
-        case .notDetermined:
-            return .requestNameAccess
-        case .denied, .restricted:
-            return .openLocationSettings
         }
     }
 

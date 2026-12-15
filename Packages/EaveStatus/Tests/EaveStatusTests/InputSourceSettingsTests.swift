@@ -3,7 +3,7 @@ import XCTest
 
 @MainActor
 final class InputSourceSettingsTests: XCTestCase {
-    func testCenterSourceDefaultsToNetworkAndNetworkWarningsStayOn() {
+    func testCenterSourceDefaultsToAutomaticAndNetworkWarningsStayOn() {
         let store = SettingsStore(defaults: makeSuite().defaults)
 
         XCTAssertEqual(store.connectionCenterSource, .network)
@@ -12,18 +12,7 @@ final class InputSourceSettingsTests: XCTestCase {
         XCTAssertTrue(store.connectionIconOptions.prioritizesNetworkErrors)
     }
 
-    func testLegacyAutomaticStoredSourceMigratesToNetwork() {
-        let suite = makeSuite()
-        defer { clear(suite) }
-        suite.defaults.set(
-            "automatic",
-            forKey: SettingsStore.connectionCenterSourceDefaultsKey
-        )
-
-        XCTAssertEqual(SettingsStore(defaults: suite.defaults).connectionCenterSource, .network)
-    }
-
-    func testUnknownStoredSourceDecodesToNetwork() {
+    func testUnknownStoredSourceDecodesToAutomatic() {
         let suite = makeSuite()
         defer { clear(suite) }
         suite.defaults.set(
@@ -58,13 +47,15 @@ final class InputSourceSettingsTests: XCTestCase {
             ["volume", "battery"],
             forKey: SettingsStore.enabledPopupSectionsDefaultsKey
         )
-        // The VPN row is opt-in upstream now, so nothing adds it to a stored list.
-
         let store = SettingsStore(defaults: suite.defaults)
 
-        XCTAssertEqual(store.popupSectionOrder.last, .inputSource)
+        // Every default section missing from the stored list is appended in
+        // default order, without enabling it or reordering the stored rows.
         XCTAssertEqual(store.popupSectionOrder.first, .volume)
+        XCTAssertTrue(store.popupSectionOrder.contains(.inputSource))
+        XCTAssertTrue(store.popupSectionOrder.contains(.hardwareMonitor))
         XCTAssertFalse(store.enabledPopupSections.contains(.inputSource))
+        XCTAssertFalse(store.enabledPopupSections.contains(.hardwareMonitor))
         XCTAssertEqual(store.visiblePopupSections, [.volume, .battery])
     }
 
@@ -81,6 +72,52 @@ final class InputSourceSettingsTests: XCTestCase {
 /// controller and clicking it routes through `StatusPanelActions`.
 @MainActor
 final class InputSourcePanelTests: XCTestCase {
+    func testApplePinyinRowsFollowTheChosenMarkerStyle() throws {
+        let iconURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data().write(to: iconURL)
+        defer { try? FileManager.default.removeItem(at: iconURL) }
+        let sources = [
+            ("com.apple.inputmethod.SCIM.ITABC", "简"),
+            ("com.apple.inputmethod.TCIM.Pinyin", "繁"),
+            ("com.example.pinyin", "简")
+        ].map { id, label in
+            InputSourceDescriptor(id: id, localizedName: "Pinyin", primaryLanguage: "zh",
+                                  iconURL: iconURL, shortLabel: label)
+        }
+        let state = InputSourceState(selectedID: sources[0].id, sources: sources)
+
+        // Default: system icons win, no marker override.
+        let system = InputSourcePanelMapper.map(
+            state: state, failure: nil, localization: makeLocalization(),
+            markerStyle: .systemIcon
+        )
+        XCTAssertEqual(system.rows.map(\.marker), ["简", "繁", "简"])
+        XCTAssertEqual(system.rows[0].iconURL, iconURL)
+        XCTAssertEqual(system.rows[1].iconURL, iconURL)
+
+        // 简/繁: the two Apple sources lose their icon, the third party keeps it.
+        let script = InputSourcePanelMapper.map(
+            state: state, failure: nil, localization: makeLocalization(),
+            markerStyle: .script
+        )
+        XCTAssertEqual(script.rows.map(\.marker), ["简", "繁", "简"])
+        XCTAssertNil(script.rows[0].iconURL)
+        XCTAssertNil(script.rows[1].iconURL)
+        XCTAssertEqual(script.rows[2].iconURL, iconURL, "Unknown third-party icons keep precedence")
+        XCTAssertEqual(script.rows.map(\.id), sources.map(\.id))
+        XCTAssertEqual(script.rows.map(\.isCurrent), [true, false, false])
+
+        // 中: both Apple sources collapse to a single 中, the third party is unchanged.
+        let zhong = InputSourcePanelMapper.map(
+            state: state, failure: nil, localization: makeLocalization(),
+            markerStyle: .zhong
+        )
+        XCTAssertEqual(zhong.rows.map(\.marker), ["中", "中", "简"])
+        XCTAssertNil(zhong.rows[0].iconURL)
+        XCTAssertNil(zhong.rows[1].iconURL)
+        XCTAssertEqual(zhong.rows[2].iconURL, iconURL)
+    }
+
     func testPanelRowsMirrorTheControllerStateAndMarkTheCurrentSource() {
         let controller = makeController(
             current: "com.example.pinyin",
@@ -91,8 +128,7 @@ final class InputSourcePanelTests: XCTestCase {
         let state = InputSourcePanelMapper.map(
             state: controller.state,
             failure: nil,
-            localization: makeLocalization(),
-            markerStyle: .systemIcon
+            localization: makeLocalization(), markerStyle: .systemIcon
         )
 
         XCTAssertEqual(state.rows.map(\.id), [abcRaw.id, pinyinRaw.id])
@@ -108,8 +144,7 @@ final class InputSourcePanelTests: XCTestCase {
         let state = InputSourcePanelMapper.map(
             state: controller.state,
             failure: nil,
-            localization: makeLocalization(),
-            markerStyle: .systemIcon
+            localization: makeLocalization(), markerStyle: .systemIcon
         )
 
         XCTAssertTrue(state.rows.isEmpty)
@@ -139,8 +174,7 @@ final class InputSourcePanelTests: XCTestCase {
         let panel = InputSourcePanelMapper.map(
             state: state,
             failure: nil,
-            localization: makeLocalization(),
-            markerStyle: .systemIcon
+            localization: makeLocalization(), markerStyle: .systemIcon
         )
 
         XCTAssertEqual(panel.rows.map(\.id), ["com.example.a", "com.example.b"])
@@ -155,8 +189,7 @@ final class InputSourcePanelTests: XCTestCase {
                 sourceID: pinyinRaw.id,
                 reason: .notConfirmed
             ),
-            localization: makeLocalization(),
-            markerStyle: .systemIcon
+            localization: makeLocalization(), markerStyle: .systemIcon
         )
         let refused = InputSourcePanelMapper.map(
             state: InputSourceState.resolved(selectedID: abcRaw.id, rawSources: [abcRaw, pinyinRaw]),
@@ -164,8 +197,7 @@ final class InputSourcePanelTests: XCTestCase {
                 sourceID: pinyinRaw.id,
                 reason: .systemRefused(osStatus: -50)
             ),
-            localization: makeLocalization(),
-            markerStyle: .systemIcon
+            localization: makeLocalization(), markerStyle: .systemIcon
         )
 
         XCTAssertNotEqual(unconfirmed.failureText, refused.failureText)
@@ -325,12 +357,12 @@ private final class PanelSourceVolumeMonitor: VolumeMonitoring {
 
 @MainActor
 private func makeSuite() -> (defaults: UserDefaults, name: String) {
-    let name = "EaveStatusTests.InputSourceSettings.\(UUID().uuidString)"
+    let name = "StatusTrioCoreTests.InputSourceSettings.\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: name) ?? .standard
-    defaults.removePersistentDomain(forName: name)
+    defaults.removeTestSuite(named: name)
     return (defaults, name)
 }
 
 private func clear(_ suite: (defaults: UserDefaults, name: String)) {
-    suite.defaults.removePersistentDomain(forName: suite.name)
+    suite.defaults.removeTestSuite(named: suite.name)
 }

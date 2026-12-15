@@ -1,14 +1,113 @@
-// Modified for Eave menu-bar integration (2026-10-12); upstream Status Trio, Apache-2.0.
 import AppKit
 import Combine
 import Foundation
 
 @MainActor
 final class SettingsStore: ObservableObject {
+    /// Authoritative V1 icon configuration. Persisted under
+    /// `iconConfigurationDefaultsKey` only by explicit compatibility updates;
+    /// the runtime renders from the projection derived from the individual
+    /// settings, while legacy tests read and write this value.
+    @Published var iconConfiguration: IconConfigurationV1 = .classic {
+        didSet {
+            guard canPersistIconConfiguration,
+                  !isSyncingIconConfiguration,
+                  let data = try? IconConfigurationCodec.encode(iconConfiguration) else { return }
+            defaults.set(data, forKey: Self.iconConfigurationDefaultsKey)
+        }
+    }
+    @Published var _airPodsIconDeviceAddress: String? {
+        didSet { defaults.set(_airPodsIconDeviceAddress, forKey: "airPodsIconDeviceAddress") }
+    }
+    @Published var _connectedBluetoothIconDeviceAddress: String? {
+        didSet { defaults.set(_connectedBluetoothIconDeviceAddress, forKey: "connectedBluetoothIconDeviceAddress") }
+    }
+    @Published var _refreshesAirPodsBatteryForIcon: Bool = false {
+        didSet { defaults.set(_refreshesAirPodsBatteryForIcon, forKey: "refreshesAirPodsBatteryForIcon") }
+    }
+
+    @Published var iconConfigurationLoadError: IconConfigurationCodecError?
+    var canPersistIconConfiguration = false
+    var isSyncingIconConfiguration = false
+
+    /// Versioned primary/fallback plugin bindings for the three icon slots.
+    /// This is the runtime source of truth for what each slot draws; the
+    /// individual `@Published` source settings below remain the settings-surface
+    /// projection used by previews, legacy imports and migration.
+    @Published var iconSlotBindings: IconSlotBindingsV1 = .classic {
+        didSet {
+            guard canPersistIconSlotBindings, !isSyncingIconSlotBindings,
+                  let data = try? IconSlotBindingsCodec.encode(iconSlotBindings) else { return }
+            defaults.set(data, forKey: Self.iconSlotBindingsDefaultsKey)
+        }
+    }
+    @Published var iconSlotBindingsLoadError: IconSlotBindingsCodecError?
+    var canPersistIconSlotBindings = false
+    var isSyncingIconSlotBindings = false
+
+    /// Explicitly enabled local icon package directories. Paths are not
+    /// transferable settings; a package only becomes visible after the user
+    /// enables its directory.
+    static let localIconPluginDirectoriesDefaultsKey = "localIconPluginDirectories.v1"
+    @Published var localIconPluginDirectories: [String] = [] {
+        didSet {
+            defaults.set(localIconPluginDirectories, forKey: Self.localIconPluginDirectoriesDefaultsKey)
+        }
+    }
+
+    /// User-defined menu-bar instances (menu-bar only; never affects the Dock).
+    /// `v1` stays a `v1.12.0`-readable text projection; `v3` owns the complete
+    /// configuration, including ring instances and newer style fields.
+    static let menuBarInstancesDefaultsKey = MenuBarInstancesPersistence.legacyDefaultsKey
+    static let menuBarInstancesV3DefaultsKey = MenuBarInstancesPersistence.fullDefaultsKey
+    @Published var menuBarInstances: MenuBarInstancesConfiguration = .empty {
+        didSet {
+            MenuBarInstancesPersistence.save(menuBarInstances, to: defaults)
+        }
+    }
+
+    func updateMenuBarInstance(_ instance: MenuBarInstance) {
+        var config = menuBarInstances
+        if let index = config.instances.firstIndex(where: { $0.id == instance.id }) {
+            config.instances[index] = instance
+        } else {
+            config.instances.append(instance)
+        }
+        let next = config.validated().config
+        guard next != menuBarInstances else { return }
+        menuBarInstances = next
+    }
+
+    func deleteMenuBarInstance(id: UUID) {
+        guard !menuBarInstances.instances.contains(where: { $0.id == id && $0.isBuiltInPreset }) else {
+            return
+        }
+        var config = menuBarInstances
+        config.instances.removeAll { $0.id == id }
+        menuBarInstances = config.validated().config
+    }
+
+    func moveMenuBarInstance(from source: Int, to destination: Int) {
+        var config = menuBarInstances
+        guard config.instances.indices.contains(source) else { return }
+        let item = config.instances.remove(at: source)
+        let index = min(max(0, destination), config.instances.count)
+        config.instances.insert(item, at: index)
+        menuBarInstances = config.validated().config
+    }
+
+    static let hasCompletedIconGuideOnboardingDefaultsKey = "hasCompletedIconGuideOnboarding.v1"
+    static let hasSeenIconGuideDefaultsKey = "hasSeenIconGuide"
+    static let sharesAnonymousAnalyticsDefaultsKey = "sharesAnonymousAnalytics"
+    static let telemetryConsentVersionDefaultsKey = "telemetryConsentVersion"
+    static let statusPanelShortcutDefaultsKey = "statusPanelShortcut.v1"
+    private static let sparkleHasLaunchedBeforeDefaultsKey = "SUHasLaunchedBefore"
 
     static let iconSizeRange: ClosedRange<Double> = 16...36
     static let defaultIconSize: Double = 24
     static let iconSizeDefaultsKey = "menuBarIconSize"
+    static let defaultRingShape: IconRingShape = .circle
+    static let ringShapeDefaultsKey = "ringShape"
 
     static let batteryCriticalThresholdRange: ClosedRange<Double> = 0...100
     /// The battery level at which the automation (#246) switches Low Power Mode
@@ -17,13 +116,20 @@ final class SettingsStore: ObservableObject {
     /// (for example 90%) without turning the icon red at 90%.
     static let autoLowPowerThresholdRange: ClosedRange<Double> = 0...100
     static let defaultAutoLowPowerThreshold: Double = 20
+    /// The level at which the automation (#423) switches Low Power Mode back
+    /// off. Independent of the auto-enable threshold above: charging to 80%
+    /// and dropping to 20% are two different intents, and reusing one number
+    /// would let either automation undo the other the moment they crossed.
+    static let lowPowerAutoDisableThresholdRange: ClosedRange<Double> = 0...100
+    static let defaultLowPowerAutoDisableThreshold: Double = 50
     static let defaultBatteryCriticalThreshold: Double = 20
     /// The ring closes at the level the user picks. The floor keeps the arc a
     /// usable fraction of the circle instead of a hairline at 1%.
     static let batteryFullThresholdRange: ClosedRange<Double> = 50...100
     static let defaultBatteryFullThreshold: Double = Double(BatteryIconOptions.defaultFullThreshold)
-    /// The charge limit restored when the user cancels Charge to Full Now.
-    /// 100 means "no limit", so cancelling re-enables normal charging to 100%.
+    /// The charge limit the user cancels Charge to Full Now back to.
+    /// macOS does not report the pre-override limit while its temporary
+    /// override runs, so cancelling writes this explicit value back.
     static let chargeToFullRestoreLimitRange: ClosedRange<Double> = 80...95
     static let defaultChargeToFullRestoreLimit: Double = 95
     static let chargeToFullRestoreLimitDefaultsKey = "chargeToFullRestoreLimit"
@@ -36,13 +142,43 @@ final class SettingsStore: ObservableObject {
     // preferences (intentionally not part of the settings transfer document).
     static let showsKeepScreenButtonDefaultsKey = "showsKeepScreenButton"
     static let showsLidSleepButtonDefaultsKey = "showsLidSleepButton"
+    /// The single ordered list of every quick action, shown and hidden alike
+    /// (#395). Settings draws this one list: a checkbox decides whether the
+    /// action is in the status panel, dragging rearranges the list. Keeping the
+    /// hidden actions in the same order is what lets unchecking and rechecking
+    /// restore an action where the user left it. Intentionally not part of the
+    /// settings transfer document (it is layout, like the panel section order).
+    static let quickActionOrderDefaultsKey = "quickActionOrder"
+    /// The enabled subset of `quickActionOrder`, in list order. This is what the
+    /// status panel draws. The two legacy keep-awake switches above are read
+    /// once as a migration input and kept as computed bridges for the
+    /// dev-profile/semantic paths.
+    static let quickActionIDsDefaultsKey = "quickActionIDs"
+    /// Raw value of `QuickActionColumns`: four (shipped) or five tiles per row.
+    /// Missing or unknown values fall back to four, so a downgrade or a
+    /// corrupted default keeps the established grid.
+    static let quickActionColumnsDefaultsKey = "quickActionColumns"
+    static let quickActionTileHeightDefaultsKey = "quickActionTileHeight"
+    /// Whether the dark-mode quick action keeps the system's Automatic
+    /// appearance policy and only overrides the rendered theme temporarily
+    /// (#439), like Control Center.
+    static let appearanceToggleKeepsAutomaticDefaultsKey = "appearanceToggleKeepsAutomatic"
+    /// Records which quick-action migration ran. Version 2 introduces the full
+    /// ordered list; a stored list is authoritative whatever the value is.
+    static let quickActionConfigurationVersionDefaultsKey = "quickActionConfigurationVersion"
+    static let quickActionConfigurationVersion = 2
     static let allowLidSleepOnBatteryDefaultsKey = "allowLidSleepOnBattery"
     static let autoDisableLidSleepOnLowBatteryDefaultsKey = "autoDisableLidSleepOnLowBattery"
+    static let turnsOffBuiltinDisplayOnLidCloseDefaultsKey = "turnsOffBuiltinDisplayOnLidClose"
     static let showsHighEnergyAppsDefaultsKey = "showsHighEnergyApps"
     static let highEnergyAppsRefreshIntervalDefaultsKey = "highEnergyAppsRefreshIntervalSeconds"
-    static let highEnergyAppsRefreshIntervalRange: ClosedRange<Double> = 10...60
+    static let highEnergyAppsRefreshIntervalRange: ClosedRange<Double> = 5...60
     static let defaultHighEnergyAppsRefreshIntervalSeconds: Double = 10
     static let showsChargeToFullNowButtonDefaultsKey = "showsChargeToFullNowButton"
+    static let enablesChargeToFullCancelDefaultsKey = "enablesChargeToFullCancel"
+    static let showsLegacyChargeToFullButtonDefaultsKey = "showsLegacyChargeToFullButton"
+    static let legacySleepPolicyDefaultsKey = "legacySleepPolicy"
+    static let showsBatteryPowerModeButtonsDefaultsKey = "showsBatteryPowerModeButtons"
     static let showsChargingIndicatorDefaultsKey = "showsChargingIndicator"
     /// Legacy single-surface preference retained only for migration.
     static let showsChargingEffectDefaultsKey = "showsChargingEffect"
@@ -70,12 +206,9 @@ final class SettingsStore: ObservableObject {
     static let batteryStatusColorsCriticalDefaultsKey = "batteryStatusColors.critical"
     static let batteryCriticalThresholdDefaultsKey = "batteryCriticalThreshold"
     static let autoLowPowerThresholdDefaultsKey = "autoLowPowerThreshold"
+    static let lowPowerAutoDisableThresholdDefaultsKey = "lowPowerAutoDisableThreshold"
     static let batteryFullThresholdDefaultsKey = "batteryFullThreshold"
     static let batterySymbolScaleDefaultsKey = "batterySymbolScale"
-    // #315: one top-gap marker per power state, replacing the legacy boolean
-    // trio. The legacy keys stay only as migration inputs.
-    // #309: nil = automatic (black/white on a battery-less Mac).
-    // #188: per-role colour selections, persisted as parseable strings.
     static let showsWiFiIconForEthernetDefaultsKey = "showsWiFiIconForEthernet"
     static let showsWiFiIconForHotspotDefaultsKey = "showsWiFiIconForHotspot"
     static let showsWiFiIconForTemporaryConnectionDefaultsKey = "showsWiFiIconForTemporaryConnection"
@@ -94,10 +227,29 @@ final class SettingsStore: ObservableObject {
     /// Migration-only: superseded by `connectionCenterSource`. Read once at
     /// launch, then removed so it can never override a later selection.
     static let showsBatteryPercentageInConnectionSlotDefaultsKey = "showsBatteryPercentageInConnectionSlot"
+    /// Keeps stored/imported custom centre icons limited to the kinds the icon
+    /// renderer can draw in the centre slot. Assets have no file URL there, so
+    /// they stay menu-bar-only and a stale value falls back to the network.
+    static func drawableCenterCustomIcon(_ icon: MenuBarIconSpec) -> MenuBarIconSpec? {
+        switch icon.source {
+        case .sfSymbol, .character, .emoji: icon
+        case .asset: nil
+        }
+    }
+
     /// Raw value of `ConnectionCenterSource`. Missing or unknown values decode
     /// to `.network`, so a downgrade or corrupted default never changes the
     /// shipped icon behaviour.
     static let connectionCenterSourceDefaultsKey = "connectionCenterSource"
+    /// Which hardware-monitor metric the `.hardwareMetric` centre source draws.
+    /// Kept beside `connectionCenterSource` so the concrete metric can change
+    /// without touching the source enum, mirroring `bottomIndicatorMetric`.
+    static let defaultConnectionCenterMetric: HardwareMonitorMetric = .cpuUsage
+    static let connectionCenterMetricDefaultsKey = "connectionCenterMetric"
+    /// JSON-encoded `MenuBarIconSpec` drawn when the centre source is
+    /// `.customIcon`. Missing or undecodable values fall back to the network
+    /// glyph, so a downgrade or corruption never leaves the slot blank.
+    static let connectionCenterCustomIconDefaultsKey = "connectionCenterCustomIcon"
     /// Raw value of `InputSourceMarkerStyle`. Missing or unknown values decode
     /// to `.systemIcon`, so the Apple Pinyin 简/繁 marker stays opt-in and a
     /// downgrade never changes the shipped icon behaviour.
@@ -107,6 +259,10 @@ final class SettingsStore: ObservableObject {
     /// to `.classicMaterial` so a downgrade never selects an unavailable
     /// background (issue #233).
     static let panelBackgroundStyleDefaultsKey = "panelBackgroundStyle"
+
+    /// Raw value of `PanelOpenAnimation`. Missing or unknown values fall back
+    /// to the historical short fade.
+    static let panelOpenAnimationDefaultsKey = "panelOpenAnimation"
     /// Colour selection for the status panel's level sliders (volume,
     /// brightness, microphone). Defaults to `.automatic` (label colour: white on
     /// a dark panel, black on a light one); stored as a hand-parseable string (#359).
@@ -119,7 +275,9 @@ final class SettingsStore: ObservableObject {
     /// Migration-only keys from the split middle-slot settings.
     static let prioritizesNetworkErrorsOverInputSourceDefaultsKey = "prioritizesNetworkErrorsOverInputSource"
     static let replacesNetworkIconWithBluetoothAudioDefaultsKey = "replacesNetworkIconWithBluetoothAudio"
+    static let bluetoothIconColorDefaultsKey = "bluetoothIconColor"
     static let usesBluetoothAudioVolumeColorDefaultsKey = "usesBluetoothAudioVolumeColor"
+    static let bluetoothVolumeColorDefaultsKey = "bluetoothVolumeColor"
     static let prioritizesNetworkErrorsOverBluetoothAudioDefaultsKey = "prioritizesNetworkErrorsOverBluetoothAudio"
     static let showsBluetoothBatteryLevelsDefaultsKey = "showsBluetoothBatteryLevels"
     static let showsWiFiPowerControlDefaultsKey = "showsWiFiPowerControl"
@@ -127,6 +285,7 @@ final class SettingsStore: ObservableObject {
     static let showsBluetoothPowerControlDefaultsKey = "showsBluetoothPowerControl"
     static let controlsLowPowerModeDefaultsKey = "controlsLowPowerMode"
     static let autoEnablesLowPowerModeDefaultsKey = "autoEnablesLowPowerMode"
+    static let autoDisablesLowPowerModeAtThresholdDefaultsKey = "autoDisablesLowPowerModeAtThreshold"
     static let showsNearbyBluetoothBatteryDevicesDefaultsKey = "showsNearbyBluetoothBatteryDevices"
     static let showsMobileDeviceBatteryLevelsDefaultsKey = "showsMobileDeviceBatteryLevels"
     static let showsAppleDevicesAndBatteryDefaultsKey = "showsAppleDevicesAndBattery"
@@ -161,13 +320,19 @@ final class SettingsStore: ObservableObject {
     static let airPodsLeftArcColorDefaultsKey = "airPodsLeftArcColor"
     static let airPodsRightArcColorDefaultsKey = "airPodsRightArcColor"
     static let airPodsSingleArcColorDefaultsKey = "airPodsSingleArcColor"
-    static let airPodsIconDeviceAddressDefaultsKey = "airPodsIconDeviceAddress"
     static let hardwareRingConfigurationDefaultsKey = "hardwareRingConfigurationV1"
     static let hardwareMonitorMetricColorsDefaultsKey = "hardwareMonitorMetricColorsV1"
     static let hardwareDiskRingColorDefaultsKey = "hardwareDiskRingColorV1"
     static let hardwareDownloadCapMbpsDefaultsKey = "hardwareDownloadCapMbps"
     static let hardwareUploadCapMbpsDefaultsKey = "hardwareUploadCapMbps"
+    static let hardwareSpeedUnitStyleDefaultsKey = "hardwareSpeedUnitStyleV1"
     static let hardwareBackgroundHistoryEnabledDefaultsKey = "hardwareBackgroundHistoryEnabled"
+    /// Clamps slider input instead of rejecting values that are not on an
+    /// old discrete option list.
+    static func clamped(_ value: Int, to range: ClosedRange<Int>) -> Int {
+        min(max(value, range.lowerBound), range.upperBound)
+    }
+
     static let hardwarePanelRefreshSecondsDefaultsKey = "hardwarePanelRefreshSeconds"
     static let hardwareCPUUsageRefreshSecondsDefaultsKey = "hardwareCPUUsageRefreshSeconds"
     static let hardwareGPUUsageRefreshSecondsDefaultsKey = "hardwareGPUUsageRefreshSeconds"
@@ -175,6 +340,27 @@ final class SettingsStore: ObservableObject {
     static let hardwareNetworkRefreshSecondsDefaultsKey = "hardwareNetworkRefreshSeconds"
     static let hardwareTemperatureRefreshSecondsDefaultsKey = "hardwareTemperatureRefreshSeconds"
     static let hardwareDiskRefreshSecondsDefaultsKey = "hardwareDiskRefreshSeconds"
+    static let hardwareCPUFrequencyRefreshSecondsDefaultsKey = "hardwareCPUFrequencyRefreshSeconds"
+    static let hardwareDiskCapacityRefreshSecondsDefaultsKey = "hardwareDiskCapacityRefreshSeconds"
+    static let hardwareCPUUsageForegroundRefreshSecondsDefaultsKey = "hardwareCPUUsageForegroundRefreshSeconds"
+    static let hardwareCPUUsageBackgroundRefreshSecondsDefaultsKey = "hardwareCPUUsageBackgroundRefreshSeconds"
+    static let hardwareCPUFrequencyForegroundRefreshSecondsDefaultsKey = "hardwareCPUFrequencyForegroundRefreshSeconds"
+    static let hardwareCPUFrequencyBackgroundRefreshSecondsDefaultsKey = "hardwareCPUFrequencyBackgroundRefreshSeconds"
+    static let hardwareGPUUsageForegroundRefreshSecondsDefaultsKey = "hardwareGPUUsageForegroundRefreshSeconds"
+    static let hardwareGPUUsageBackgroundRefreshSecondsDefaultsKey = "hardwareGPUUsageBackgroundRefreshSeconds"
+    static let hardwareMemoryForegroundRefreshSecondsDefaultsKey = "hardwareMemoryForegroundRefreshSeconds"
+    static let hardwareMemoryBackgroundRefreshSecondsDefaultsKey = "hardwareMemoryBackgroundRefreshSeconds"
+    static let hardwareNetworkForegroundRefreshSecondsDefaultsKey = "hardwareNetworkForegroundRefreshSeconds"
+    static let hardwareNetworkBackgroundRefreshSecondsDefaultsKey = "hardwareNetworkBackgroundRefreshSeconds"
+    static let hardwareDiskForegroundRefreshSecondsDefaultsKey = "hardwareDiskForegroundRefreshSeconds"
+    static let hardwareDiskBackgroundRefreshSecondsDefaultsKey = "hardwareDiskBackgroundRefreshSeconds"
+    static let hardwareDiskCapacityForegroundRefreshSecondsDefaultsKey = "hardwareDiskCapacityForegroundRefreshSeconds"
+    static let hardwareDiskCapacityBackgroundRefreshSecondsDefaultsKey = "hardwareDiskCapacityBackgroundRefreshSeconds"
+    static let hardwareTemperatureForegroundRefreshSecondsDefaultsKey = "hardwareTemperatureForegroundRefreshSeconds"
+    static let hardwareTemperatureBackgroundRefreshSecondsDefaultsKey = "hardwareTemperatureBackgroundRefreshSeconds"
+    static let hardwareFanRefreshSecondsDefaultsKey = "hardwareFanRefreshSeconds"
+    static let hardwareFanForegroundRefreshSecondsDefaultsKey = "hardwareFanForegroundRefreshSeconds"
+    static let hardwareFanBackgroundRefreshSecondsDefaultsKey = "hardwareFanBackgroundRefreshSeconds"
     static let hardwareTopAppsRefreshSecondsDefaultsKey = "hardwareTopAppsRefreshSeconds"
     static let hardwareHistoryWindowMinutesDefaultsKey = "hardwareHistoryWindowMinutes"
     static let showsHardwareTopAppsDefaultsKey = "showsHardwareTopApps"
@@ -184,6 +370,7 @@ final class SettingsStore: ObservableObject {
     static let enabledHardwareRingSlotsDefaultsKey = "enabledHardwareRingSlotsV1"
     static let enabledHardwareSummaryMetricsDefaultsKey = "enabledHardwareSummaryMetricsV1"
     static let memoryRingDisplayModeDefaultsKey = "memoryRingDisplayModeV1"
+    static let includesPurgeableInMemoryUsedDefaultsKey = "includesPurgeableInMemoryUsed"
     static let ssdRingDisplayModeDefaultsKey = "ssdRingDisplayModeV1"
     static let hardwareRingSplitGapProgressDefaultsKey = "hardwareRingSplitGapProgress"
     static let hardwareSSDIncludeExternalInPercentDefaultsKey = "hardwareSSDIncludeExternalInPercentV1"
@@ -206,6 +393,11 @@ final class SettingsStore: ObservableObject {
     /// independent of the per-group panel card cadence. 1–30 s, default 4 s.
     static let hardwareTopAppsRefreshOptions: [Int] = Array(1...30)
     static let defaultHardwareTopAppsRefreshSeconds: Int = 4
+    /// Minimum spacing between hardware UI redraws in whole seconds. Only the
+    /// presentation layers are throttled; collection keeps its own cadence.
+    static let hardwareUIRefreshIntervalRange: ClosedRange<Int> = 1...5
+    static let defaultHardwareUIRefreshIntervalSeconds: Int = 1
+    static let hardwareUIRefreshIntervalSecondsDefaultsKey = "hardwareUIRefreshIntervalSeconds"
     /// Detail-chart history window in whole minutes. Bounded to 1–5 minutes so
     /// the in-memory buffer stays small; three minutes matches the previous
     /// fixed default.
@@ -302,7 +494,7 @@ final class SettingsStore: ObservableObject {
     /// regular section but is not part of this default set, so a new install
     /// starts with it switched off. An existing stored selection is honoured
     /// as-is, so a user who already has the row keeps it.
-    static let defaultEnabledPopupSections: Set<PopupSection> = [.battery, .quickActions, .network, .bluetooth, .volume]
+    static let defaultEnabledPopupSections: Set<PopupSection> = [.battery, .quickActions, .network, .volume]
     /// Metrics shown by the hardware-monitor card, in display order.
     static let defaultHardwareMonitorMetricOrder: [HardwareMonitorMetric] = HardwareMonitorMetric.allCases
     static let defaultEnabledHardwareMonitorMetrics: Set<HardwareMonitorMetric> =
@@ -318,6 +510,8 @@ final class SettingsStore: ObservableObject {
     static let legacyPopupVolumeScrollScopeDefaultsKey = "popupVolumeScrollScope"
     static let popupPanelScrollAdjustsVolumeDefaultsKey = "popupPanelScrollAdjustsVolume"
     static let defaultPopupPanelScrollAdjustsVolume = false
+    static let popupPanelScrollWheelAdjustsSlidersDefaultsKey = "popupPanelScrollWheelAdjustsSliders"
+    static let defaultPopupPanelScrollWheelAdjustsSliders = true
     static let popupVolumeScrollDirectionDefaultsKey = "popupVolumeScrollDirection"
     static let defaultPopupVolumeScrollDirection: PopupVolumeScrollDirection = .up
     static let popupVolumeNaturalScrollingDefaultsKey = "popupVolumeNaturalScrolling"
@@ -337,7 +531,12 @@ final class SettingsStore: ObservableObject {
     /// means "follow the macOS system switch"; present is an explicit choice.
     static let popupVolumeScrollFeedbackDefaultsKey = VolumeScrollFeedbackPreference.key
 
+    static let appIconPlacementDefaultsKey = "appIconPlacement"
+    static let dockIconBackgroundPreferenceDefaultsKey = "dockIconBackgroundPreference"
     static let menuBarRightClickActionDefaultsKey = "menuBarRightClickAction.v1"
+    /// Raw value of `StatusTrioAppearance` (#406). Missing or unknown values
+    /// fall back to `.system`, so upgrading never changes the shipped look.
+    static let statusTrioAppearanceDefaultsKey = "statusTrioAppearance"
 
     /// Issue #262: when on, reopening the status panel starts on the summary
     /// page instead of the last-opened detail page.
@@ -361,63 +560,101 @@ final class SettingsStore: ObservableObject {
     /// the two can be compared side by side.
     static let keepsPanelOpenWhenOpeningSettingsDefaultsKey = "keepsStatusPanelOpenWhenOpeningSettings"
 
-    @Published var iconSize: Double {
+    @Published private(set) var sharesAnonymousAnalytics: Bool
+    @Published private(set) var telemetryConsentVersion: Int
+    @Published var statusPanelShortcut: StatusPanelShortcut? {
         didSet {
-            let clamped = Self.clampedIconSize(iconSize)
-            // 写入越界值时先夹取再落盘，夹取会再次触发 didSet，一次后收敛。
-            guard clamped == iconSize else {
-                iconSize = clamped
+            guard let statusPanelShortcut,
+                  let data = try? JSONEncoder().encode(statusPanelShortcut) else {
+                defaults.removeObject(forKey: Self.statusPanelShortcutDefaultsKey)
                 return
             }
-            defaults.set(clamped, forKey: Self.iconSizeDefaultsKey)
+            defaults.set(data, forKey: Self.statusPanelShortcutDefaultsKey)
         }
     }
+    private let telemetryConsentSubject = PassthroughSubject<TelemetryConsent, Never>()
 
-    /// Legacy-shaped accessor retained for older call sites. In the new model
-    /// it simply reports whether the on-battery state shows the percentage
-    /// (#315).
-    var showsBatteryPercentage: Bool {
-        get { batteryOnBatteryMarker == .percentage }
-        set { batteryOnBatteryMarker = newValue ? .percentage : .hidden }
+    var canShareAnonymousAnalytics: Bool {
+        telemetryConsentSnapshot.canShareAnonymousAnalytics
     }
 
-    /// Legacy-shaped accessor: whether charging draws the bolt (#315).
-    var showsChargingIndicator: Bool {
-        get { batteryChargingMarker == .bolt }
-        set {
-            batteryChargingMarker = newValue
-                ? .bolt
-                : (batteryOnBatteryMarker == .percentage ? .percentage : .hidden)
+    var telemetryConsentSnapshot: TelemetryConsent {
+        TelemetryConsent(
+            version: telemetryConsentVersion,
+            sharesAnonymousAnalytics: sharesAnonymousAnalytics
+        )
+    }
+
+    var telemetryConsentUpdates: AnyPublisher<TelemetryConsent, Never> {
+        telemetryConsentSubject.eraseToAnyPublisher()
+    }
+
+    func completeTelemetryConsent(sharesAnalytics: Bool) {
+        guard let recordedVersion = consentVersionToRecord(grants: sharesAnalytics) else { return }
+
+        // Persist both values before emitting one coherent snapshot. @Published
+        // emits before didSet, so observers must use this explicit publisher.
+        defaults.set(sharesAnalytics, forKey: Self.sharesAnonymousAnalyticsDefaultsKey)
+        defaults.set(recordedVersion, forKey: Self.telemetryConsentVersionDefaultsKey)
+        sharesAnonymousAnalytics = sharesAnalytics
+        telemetryConsentVersion = recordedVersion
+        telemetryConsentSubject.send(telemetryConsentSnapshot)
+    }
+
+    /// The version to store alongside a new analytics answer, or `nil` when the
+    /// answer must be dropped.
+    ///
+    /// A stored version newer than this build means the user answered a newer
+    /// prompt and then went back to an older build. Granting is refused then —
+    /// this build cannot speak for a prompt it never showed — but withdrawing
+    /// is not: consent has to stay revocable, otherwise the analytics toggle
+    /// silently refuses to move. A withdrawal keeps the stored version, so the
+    /// newer build still sees the answer it recorded together with `false`.
+    private func consentVersionToRecord(grants: Bool) -> Int? {
+        if telemetryConsentVersion > TelemetryConsent.currentVersion {
+            return grants ? nil : telemetryConsentVersion
         }
+        return TelemetryConsent.currentVersion
     }
 
-    /// #315: the top marker is stored per power state, replacing the old
-    /// "show percentage" + "show charging indicator" + "connected percentage"
-    /// trio. Each state can carry its own marker so the settings surface reads
-    /// as plain per-state choices.
-    @Published var batteryOnBatteryMarker: BatteryTopMarker {
+    func setSharesAnonymousAnalytics(_ enabled: Bool) {
+        completeTelemetryConsent(sharesAnalytics: enabled)
+    }
+
+    @Published var hasCompletedIconGuideOnboarding: Bool {
         didSet {
             defaults.set(
-                batteryOnBatteryMarker.rawValue,
-                forKey: Self.batteryOnBatteryMarkerDefaultsKey
+                hasCompletedIconGuideOnboarding,
+                forKey: Self.hasCompletedIconGuideOnboardingDefaultsKey
             )
         }
     }
 
-    @Published var batteryChargingMarker: BatteryTopMarker {
+    @Published var appIconPlacement: AppIconPlacement {
+        didSet {
+            defaults.set(appIconPlacement.rawValue, forKey: Self.appIconPlacementDefaultsKey)
+        }
+    }
+
+    @Published var dockIconBackgroundPreference: DockIconBackgroundPreference {
         didSet {
             defaults.set(
-                batteryChargingMarker.rawValue,
-                forKey: Self.batteryChargingMarkerDefaultsKey
+                dockIconBackgroundPreference.rawValue,
+                forKey: Self.dockIconBackgroundPreferenceDefaultsKey
             )
         }
     }
 
-    @Published var batteryConnectedMarker: BatteryTopMarker {
+    /// Appearance of the app's own windows: status panel, Settings, onboarding
+    /// and the app's alerts (#406). `.system` keeps the historical behaviour.
+    /// The menu bar status item and the Dock icon are deliberately not affected;
+    /// they keep following the real system appearance.
+    @Published var statusTrioAppearance: StatusTrioAppearance = .system {
         didSet {
+            guard statusTrioAppearance != oldValue else { return }
             defaults.set(
-                batteryConnectedMarker.rawValue,
-                forKey: Self.batteryConnectedMarkerDefaultsKey
+                statusTrioAppearance.rawValue,
+                forKey: Self.statusTrioAppearanceDefaultsKey
             )
         }
     }
@@ -430,6 +667,16 @@ final class SettingsStore: ObservableObject {
             defaults.set(
                 panelBackgroundStyle.rawValue,
                 forKey: Self.panelBackgroundStyleDefaultsKey
+            )
+        }
+    }
+
+    /// How the status panel appears when it is opened.
+    @Published var panelOpenAnimation: PanelOpenAnimation {
+        didSet {
+            defaults.set(
+                panelOpenAnimation.rawValue,
+                forKey: Self.panelOpenAnimationDefaultsKey
             )
         }
     }
@@ -472,13 +719,14 @@ final class SettingsStore: ObservableObject {
         }
     }
 
-    /// A battery-less Mac's decorative top marker (plug / bolt / nothing).
-    @Published var batteryNoBatteryMarker: BatteryTopMarker {
+    @Published var iconSize: Double {
         didSet {
-            defaults.set(
-                batteryNoBatteryMarker.rawValue,
-                forKey: Self.batteryNoBatteryMarkerDefaultsKey
-            )
+            let clamped = Self.clampedIconSize(iconSize)
+            guard clamped == iconSize else {
+                iconSize = clamped
+                return
+            }
+            persist(clamped, forKey: Self.iconSizeDefaultsKey)
         }
     }
 
@@ -504,6 +752,51 @@ final class SettingsStore: ObservableObject {
         isCoalescingSliderWrite = false
     }
 
+    // #315: the top marker is stored per power state, replacing the old
+    // "show percentage" + "show charging indicator" + "connected indicator"
+    // trio. Each state can carry its own marker so the settings surface reads as
+    // three plain choices.
+    @Published var batteryOnBatteryMarker: BatteryTopMarker {
+        didSet {
+            defaults.set(
+                batteryOnBatteryMarker.rawValue,
+                forKey: Self.batteryOnBatteryMarkerDefaultsKey
+            )
+        }
+    }
+    @Published var batteryChargingMarker: BatteryTopMarker {
+        didSet {
+            defaults.set(
+                batteryChargingMarker.rawValue,
+                forKey: Self.batteryChargingMarkerDefaultsKey
+            )
+        }
+    }
+    @Published var batteryConnectedMarker: BatteryTopMarker {
+        didSet {
+            defaults.set(
+                batteryConnectedMarker.rawValue,
+                forKey: Self.batteryConnectedMarkerDefaultsKey
+            )
+        }
+    }
+    /// A battery-less Mac's decorative top marker (plug / bolt / nothing).
+    @Published var batteryNoBatteryMarker: BatteryTopMarker {
+        didSet {
+            defaults.set(
+                batteryNoBatteryMarker.rawValue,
+                forKey: Self.batteryNoBatteryMarkerDefaultsKey
+            )
+        }
+    }
+
+    /// Legacy-shaped accessor retained for older call sites. In the new model it
+    /// simply reports whether the on-battery state shows the percentage.
+    var showsBatteryPercentage: Bool {
+        get { batteryOnBatteryMarker == .percentage }
+        set { batteryOnBatteryMarker = newValue ? .percentage : .hidden }
+    }
+
     /// The single switch for the details page's power flow diagram. When on it
     /// draws the full diagram (input, battery, breakdown/system); when off the
     /// diagram is hidden. The old per-rail switches were folded into this one.
@@ -518,13 +811,71 @@ final class SettingsStore: ObservableObject {
     @Published var showsHighEnergyApps: Bool {
         didSet { defaults.set(showsHighEnergyApps, forKey: Self.showsHighEnergyAppsDefaultsKey) }
     }
-    /// Whether the panel's keep-awake section shows the "keep screen awake" pill.
-    @Published var showsKeepScreenButton: Bool {
-        didSet { defaults.set(showsKeepScreenButton, forKey: Self.showsKeepScreenButtonDefaultsKey) }
+    /// Every quick action in the Settings list order, enabled or not (#395).
+    @Published private(set) var quickActionOrder: [QuickActionID] {
+        didSet {
+            defaults.set(
+                quickActionOrder.map(\.rawValue),
+                forKey: Self.quickActionOrderDefaultsKey
+            )
+        }
     }
-    /// Whether the panel's keep-awake section shows the "keep lid-sleep off" pill.
-    @Published var showsLidSleepButton: Bool {
-        didSet { defaults.set(showsLidSleepButton, forKey: Self.showsLidSleepButtonDefaultsKey) }
+    /// The enabled subset of `quickActionOrder`, in the same order: what the
+    /// status panel's grid draws. An empty list hides the whole panel section.
+    @Published private(set) var quickActionIDs: [QuickActionID] {
+        didSet {
+            defaults.set(
+                quickActionIDs.map(\.rawValue),
+                forKey: Self.quickActionIDsDefaultsKey
+            )
+            PersonalActions.shared.stopHiddenActions(keeping: quickActionIDs)
+        }
+    }
+    /// How many quick-action tiles share one row in the status panel. Four is
+    /// the shipped layout; the count changes the tile width only.
+    @Published var quickActionColumns: QuickActionColumns = .four {
+        didSet {
+            guard quickActionColumns != oldValue else { return }
+            defaults.set(
+                quickActionColumns.rawValue,
+                forKey: Self.quickActionColumnsDefaultsKey
+            )
+        }
+    }
+    /// How tall a quick-action tile is, the same for every column count. The
+    /// default is the middle height.
+    @Published var quickActionTileHeight: QuickActionTileHeight = .standard {
+        didSet {
+            guard quickActionTileHeight != oldValue else { return }
+            defaults.set(
+                quickActionTileHeight.rawValue,
+                forKey: Self.quickActionTileHeightDefaultsKey
+            )
+        }
+    }
+    /// When on, the dark-mode quick action keeps the system's Automatic
+    /// appearance policy and only overrides the rendered theme temporarily
+    /// (#439). Off pins light/dark and turns Automatic off.
+    @Published var appearanceToggleKeepsAutomatic: Bool = false {
+        didSet {
+            defaults.set(
+                appearanceToggleKeepsAutomatic,
+                forKey: Self.appearanceToggleKeepsAutomaticDefaultsKey
+            )
+        }
+    }
+    /// Legacy accessor, now derived from `quickActionIDs`: whether the panel's
+    /// quick actions include the "keep screen awake" toggle. Kept computed so
+    /// the semantic catalog, the dev profile and existing tests keep working
+    /// without a second stored copy of the same choice.
+    var showsKeepScreenButton: Bool {
+        get { quickActionIDs.contains(.keepScreenAwake) }
+        set { setQuickAction(.keepScreenAwake, enabled: newValue) }
+    }
+    /// Legacy accessor for the "keep awake with lid closed" toggle.
+    var showsLidSleepButton: Bool {
+        get { quickActionIDs.contains(.lidSleepOff) }
+        set { setQuickAction(.lidSleepOff, enabled: newValue) }
     }
     /// Allow the lid-sleep toggle while on battery (not just external power).
     @Published var allowLidSleepOnBattery: Bool {
@@ -533,6 +884,11 @@ final class SettingsStore: ObservableObject {
     /// Auto-disable the lid-sleep toggle when the battery gets low.
     @Published var autoDisableLidSleepOnLowBattery: Bool {
         didSet { defaults.set(autoDisableLidSleepOnLowBattery, forKey: Self.autoDisableLidSleepOnLowBatteryDefaultsKey) }
+    }
+    /// Turn off the built-in display when the lid closes while lid-sleep
+    /// prevention is active. External displays are left alone.
+    @Published var turnsOffBuiltinDisplayOnLidClose: Bool {
+        didSet { defaults.set(turnsOffBuiltinDisplayOnLidClose, forKey: Self.turnsOffBuiltinDisplayOnLidCloseDefaultsKey) }
     }
     @Published var highEnergyAppsRefreshIntervalSeconds: Double {
         didSet {
@@ -562,6 +918,60 @@ final class SettingsStore: ObservableObject {
                 showsChargeToFullNowButton,
                 forKey: Self.showsChargeToFullNowButtonDefaultsKey
             )
+        }
+    }
+
+    /// Whether the panel offers "Cancel Charge to Full" and may write the
+    /// system charge limit back. Off by default: cancelling changes the user's
+    /// battery charge limit, so it is an explicit opt-in.
+    @Published var enablesChargeToFullCancel: Bool {
+        didSet {
+            defaults.set(
+                enablesChargeToFullCancel,
+                forKey: Self.enablesChargeToFullCancelDefaultsKey
+            )
+        }
+    }
+
+    /// Low versions (macOS 13–15): whether the battery panel shows the
+    /// "立即充满电" button for the legacy limiter.
+    @Published var showsLegacyChargeToFullButton: Bool {
+        didSet {
+            defaults.set(
+                showsLegacyChargeToFullButton,
+                forKey: Self.showsLegacyChargeToFullButtonDefaultsKey
+            )
+        }
+    }
+
+    /// Low versions (macOS 13–15): sleep behaviour while a ceiling is held.
+    @Published var legacySleepPolicy: LegacySleepPolicy {
+        didSet {
+            defaults.set(
+                legacySleepPolicy.rawValue,
+                forKey: Self.legacySleepPolicyDefaultsKey
+            )
+        }
+    }
+
+    /// Whether the battery summary row draws the Low/High Power Mode quick
+    /// buttons. The same actions remain in Quick Actions when this is off.
+    @Published var showsBatteryPowerModeButtons: Bool {
+        didSet {
+            defaults.set(
+                showsBatteryPowerModeButtons,
+                forKey: Self.showsBatteryPowerModeButtonsDefaultsKey
+            )
+        }
+    }
+
+    /// Legacy-shaped accessor: reports whether the charging state shows the bolt.
+    var showsChargingIndicator: Bool {
+        get { batteryChargingMarker == .bolt }
+        set {
+            batteryChargingMarker = newValue
+                ? .bolt
+                : (batteryOnBatteryMarker == .percentage ? .percentage : .hidden)
         }
     }
 
@@ -632,13 +1042,6 @@ final class SettingsStore: ObservableObject {
     /// `ChargingEffectTestMode.forceChargingInputEnvironmentKey`.
     func setChargingEffectTestInputEnabled(_ enabled: Bool) {
         testsChargingEffect = enabled
-    }
-
-    /// Legacy-shaped accessor: whether the connected state shows the percentage
-    /// (#315).
-    var showsPercentageWhenConnected: Bool {
-        get { batteryConnectedMarker == .percentage }
-        set { batteryConnectedMarker = newValue ? .percentage : .plug }
     }
 
     /// Legacy-shaped accessor for the connected-without-charging marker.
@@ -759,6 +1162,18 @@ final class SettingsStore: ObservableObject {
         }
     }
 
+    /// The level at which #423 switches Low Power Mode off by itself.
+    @Published var lowPowerAutoDisableThreshold: Double {
+        didSet {
+            let clamped = Self.clampedLowPowerAutoDisableThreshold(lowPowerAutoDisableThreshold)
+            guard clamped == lowPowerAutoDisableThreshold else {
+                lowPowerAutoDisableThreshold = clamped
+                return
+            }
+            defaults.set(clamped, forKey: Self.lowPowerAutoDisableThresholdDefaultsKey)
+        }
+    }
+
     /// The level at which the battery ring counts as full (#105).
     ///
     /// Charge limiting holds a plugged-in battery below 100%, so a ring scaled
@@ -778,11 +1193,10 @@ final class SettingsStore: ObservableObject {
         }
     }
 
-    /// The charge limit restored when the user cancels Charge to Full Now.
+    /// The charge limit the user cancels Charge to Full Now back to.
     ///
     /// macOS removes the persisted limit while its own temporary override runs,
-    /// so an explicit setting is more reliable than guessing the old value.
-    /// 100 means "no limit": cancelling simply resumes normal charging to 100%.
+    /// so cancelling writes this explicit value back instead of guessing.
     @Published var chargeToFullRestoreLimit: Double {
         didSet {
             let clamped = Self.clampedChargeToFullRestoreLimit(
@@ -892,6 +1306,40 @@ final class SettingsStore: ObservableObject {
                 connectionCenterSource.rawValue,
                 forKey: Self.connectionCenterSourceDefaultsKey
             )
+            synchronizeSlotBindingFromLegacySettings(for: .center)
+        }
+    }
+
+    /// The glyph the middle-icon source picker stores for `.customIcon`.
+    /// Editing it keeps `.customIcon` selected; only an explicitly empty pick
+    /// (the picker's remove button) falls back to the network glyph.
+    @Published var connectionCenterCustomIcon: MenuBarIconSpec? {
+        didSet {
+            guard connectionCenterCustomIcon != oldValue else { return }
+            if let icon = connectionCenterCustomIcon,
+               let data = try? JSONEncoder().encode(icon) {
+                defaults.set(data, forKey: Self.connectionCenterCustomIconDefaultsKey)
+            } else {
+                defaults.removeObject(forKey: Self.connectionCenterCustomIconDefaultsKey)
+            }
+        }
+    }
+
+    /// The hardware-monitor reading the centre slot draws when
+    /// `connectionCenterSource` is `.hardwareMetric`. Turned into a sample by
+    /// the hardware-monitor plugin; changing it never rewrites the slot binding.
+    @Published var connectionCenterMetric: HardwareMonitorMetric = SettingsStore.defaultConnectionCenterMetric {
+        didSet {
+            // A temperature reading has no source while monitoring is off; keep
+            // the slot on the usage fallback instead of showing a permanent
+            // placeholder. Same rule as `bottomIndicatorMetric`.
+            let metric = hardwareTemperatureMonitoringEnabled
+                ? connectionCenterMetric
+                : connectionCenterMetric.withoutCPUGPUTemperature
+            if metric != connectionCenterMetric {
+                connectionCenterMetric = metric
+            }
+            defaults.set(metric.rawValue, forKey: Self.connectionCenterMetricDefaultsKey)
         }
     }
 
@@ -913,6 +1361,17 @@ final class SettingsStore: ObservableObject {
         }
     }
 
+    /// The centre Bluetooth glyph's colour: default blue, adaptive primary, or
+    /// a user-picked colour (#275). Independent of the volume footer's colour.
+    @Published var bluetoothIconColor: BluetoothIconColorSelection {
+        didSet {
+            defaults.set(
+                bluetoothIconColor.storageValue,
+                forKey: Self.bluetoothIconColorDefaultsKey
+            )
+        }
+    }
+
     @Published var usesBluetoothAudioVolumeColor: Bool {
         didSet {
             defaults.set(
@@ -920,6 +1379,25 @@ final class SettingsStore: ObservableObject {
                 forKey: Self.usesBluetoothAudioVolumeColorDefaultsKey
             )
         }
+    }
+
+    /// The Bluetooth audio volume indicator colour (replaces the old blue switch).
+    @Published var bluetoothVolumeColor: BluetoothVolumeColorSelection = .automatic {
+        didSet {
+            defaults.set(bluetoothVolumeColor.storageValue,
+                         forKey: Self.bluetoothVolumeColorDefaultsKey)
+            // Keep the legacy boolean roughly accurate for older readers.
+            let enabled = bluetoothVolumeColor != .automatic
+            if usesBluetoothAudioVolumeColor != enabled {
+                usesBluetoothAudioVolumeColor = enabled
+            }
+        }
+    }
+
+    /// The colour role the volume footer uses for Bluetooth audio output.
+    /// `nil` keeps the normal primary colour.
+    var bluetoothVolumeColorRole: IconColorRole? {
+        Self.iconColorRole(for: bluetoothVolumeColor)
     }
 
     @Published var showsBluetoothBatteryLevels: Bool {
@@ -977,6 +1455,19 @@ final class SettingsStore: ObservableObject {
             defaults.set(
                 autoEnablesLowPowerMode,
                 forKey: Self.autoEnablesLowPowerModeDefaultsKey
+            )
+        }
+    }
+
+    /// Whether the app switches Low Power Mode back off once the battery
+    /// reaches `lowPowerAutoDisableThreshold` (#423). Independent of
+    /// `autoEnablesLowPowerMode`; off by default so the new automation never
+    /// changes the behaviour an existing user already sees.
+    @Published var autoDisablesLowPowerModeAtThreshold: Bool {
+        didSet {
+            defaults.set(
+                autoDisablesLowPowerModeAtThreshold,
+                forKey: Self.autoDisablesLowPowerModeAtThresholdDefaultsKey
             )
         }
     }
@@ -1123,11 +1614,13 @@ final class SettingsStore: ObservableObject {
         }
     }
 
+
     /// What the outer ring shows: the Mac battery (default) or the AirPods
     /// battery. See `OuterRingContent`.
     @Published var outerRingContent: OuterRingContent = .systemBattery {
         didSet {
             defaults.set(outerRingContent.rawValue, forKey: Self.outerRingContentDefaultsKey)
+            synchronizeSlotBindingFromLegacySettings(for: .outerRing)
         }
     }
 
@@ -1146,6 +1639,7 @@ final class SettingsStore: ObservableObject {
     @Published var airPodsRingFallback: AirPodsRingFallback = .battery {
         didSet {
             defaults.set(airPodsRingFallback.rawValue, forKey: Self.airPodsRingFallbackDefaultsKey)
+            synchronizeSlotBindingFromLegacySettings(for: .outerRing)
         }
     }
 
@@ -1161,17 +1655,11 @@ final class SettingsStore: ObservableObject {
         didSet { defaults.set(airPodsSingleArcColor.storageValue, forKey: Self.airPodsSingleArcColorDefaultsKey) }
     }
 
-    /// The AirPods the ring shows when more than one is connected. `nil` uses
-    /// the only connected pair. A stored address that is not connected is
-    /// ignored, so a ring never waits on a pair that is away.
-    @Published var airPodsIconDeviceAddress: String? {
-        didSet { defaults.set(airPodsIconDeviceAddress, forKey: Self.airPodsIconDeviceAddressDefaultsKey) }
-    }
-
     /// Internal configuration of the "System Monitoring" (`hardwareMonitor`)
     /// ring source. Persisted as JSON; projected into `behaviors.hardwareRing`.
     @Published var hardwareRingConfiguration: HardwareRingConfiguration = .default {
         didSet {
+            guard !isSyncingIconConfiguration else { return }
             if let data = try? JSONEncoder().encode(hardwareRingConfiguration.normalized()) {
                 defaults.set(data, forKey: Self.hardwareRingConfigurationDefaultsKey)
             }
@@ -1189,6 +1677,7 @@ final class SettingsStore: ObservableObject {
     /// colour. Editing in either surface writes here.
     @Published var hardwareMonitorMetricColors: [HardwareMonitorMetric: IconRGBA] = [:] {
         didSet {
+            guard !isSyncingIconConfiguration else { return }
             if let data = try? JSONEncoder().encode(hardwareMonitorMetricColors) {
                 defaults.set(data, forKey: Self.hardwareMonitorMetricColorsDefaultsKey)
             }
@@ -1239,6 +1728,16 @@ final class SettingsStore: ObservableObject {
         }
     }
 
+    /// How byte rates spell their unit on the panel summary row and the menu
+    /// bar: "12.5 MB/s", "12.5M", or "12.5M/s". The icon-ring gap stays compact.
+    @Published var hardwareSpeedUnitStyle: SpeedUnitStyle = .standard {
+        didSet {
+            guard hardwareSpeedUnitStyle != oldValue else { return }
+            defaults.set(hardwareSpeedUnitStyle.rawValue,
+                         forKey: Self.hardwareSpeedUnitStyleDefaultsKey)
+        }
+    }
+
     /// Whether hardware history keeps recording while the panel is closed, at the
     /// panel refresh cadence. Default on so a detail page opens with a trend.
     @Published var hardwareBackgroundHistoryEnabled: Bool = SettingsStore.defaultHardwareBackgroundHistoryEnabled {
@@ -1248,98 +1747,453 @@ final class SettingsStore: ObservableObject {
         }
     }
 
-    /// Per-group panel/background refresh cadence in whole seconds; each is one
-    /// of its group's shipped options (its metric floor … 8 s). A slower value
-    /// only slows the panel-side consumer; icons keep their own fast cadence.
-    @Published var hardwareCPUUsageRefreshSeconds: Int = HardwareRefreshGroup.cpuUsage.defaultSeconds {
+    /// Per-collector hardware cadence in whole seconds. Each hardware
+
+    /// collector has a foreground and background target; the sampler picks
+
+    /// one at a time (or the faster of the two while both are demanded).
+
+    @Published var hardwareCPUUsageForegroundRefreshSeconds: Int = CollectionCollector.cpuUsage.foregroundDefaultSeconds {
         didSet {
-            guard HardwareRefreshGroup.cpuUsage.options.contains(hardwareCPUUsageRefreshSeconds) else {
-                hardwareCPUUsageRefreshSeconds = HardwareRefreshGroup.cpuUsage.defaultSeconds
+            let clamped = Self.clamped(hardwareCPUUsageForegroundRefreshSeconds, to: CollectionCollector.cpuUsage.foregroundRange)
+            if clamped != hardwareCPUUsageForegroundRefreshSeconds {
+                hardwareCPUUsageForegroundRefreshSeconds = clamped
                 return
             }
-            defaults.set(hardwareCPUUsageRefreshSeconds, forKey: Self.hardwareCPUUsageRefreshSecondsDefaultsKey)
+            defaults.set(hardwareCPUUsageForegroundRefreshSeconds, forKey: Self.hardwareCPUUsageForegroundRefreshSecondsDefaultsKey)
         }
     }
 
-    @Published var hardwareGPUUsageRefreshSeconds: Int = HardwareRefreshGroup.gpuUsage.defaultSeconds {
+    @Published var hardwareCPUUsageBackgroundRefreshSeconds: Int = CollectionCollector.cpuUsage.backgroundDefaultSeconds {
         didSet {
-            guard HardwareRefreshGroup.gpuUsage.options.contains(hardwareGPUUsageRefreshSeconds) else {
-                hardwareGPUUsageRefreshSeconds = HardwareRefreshGroup.gpuUsage.defaultSeconds
+            let clamped = Self.clamped(hardwareCPUUsageBackgroundRefreshSeconds, to: CollectionCollector.cpuUsage.backgroundRange)
+            if clamped != hardwareCPUUsageBackgroundRefreshSeconds {
+                hardwareCPUUsageBackgroundRefreshSeconds = clamped
                 return
             }
-            defaults.set(hardwareGPUUsageRefreshSeconds, forKey: Self.hardwareGPUUsageRefreshSecondsDefaultsKey)
+            defaults.set(hardwareCPUUsageBackgroundRefreshSeconds, forKey: Self.hardwareCPUUsageBackgroundRefreshSecondsDefaultsKey)
         }
     }
 
-    @Published var hardwareMemoryRefreshSeconds: Int = HardwareRefreshGroup.memory.defaultSeconds {
+    @Published var hardwareCPUFrequencyForegroundRefreshSeconds: Int = CollectionCollector.cpuFrequency.foregroundDefaultSeconds {
         didSet {
-            guard HardwareRefreshGroup.memory.options.contains(hardwareMemoryRefreshSeconds) else {
-                hardwareMemoryRefreshSeconds = HardwareRefreshGroup.memory.defaultSeconds
+            let clamped = Self.clamped(hardwareCPUFrequencyForegroundRefreshSeconds, to: CollectionCollector.cpuFrequency.foregroundRange)
+            if clamped != hardwareCPUFrequencyForegroundRefreshSeconds {
+                hardwareCPUFrequencyForegroundRefreshSeconds = clamped
                 return
             }
-            defaults.set(hardwareMemoryRefreshSeconds, forKey: Self.hardwareMemoryRefreshSecondsDefaultsKey)
+            defaults.set(hardwareCPUFrequencyForegroundRefreshSeconds, forKey: Self.hardwareCPUFrequencyForegroundRefreshSecondsDefaultsKey)
         }
     }
 
-    @Published var hardwareNetworkRefreshSeconds: Int = HardwareRefreshGroup.network.defaultSeconds {
+    @Published var hardwareCPUFrequencyBackgroundRefreshSeconds: Int = CollectionCollector.cpuFrequency.backgroundDefaultSeconds {
         didSet {
-            guard HardwareRefreshGroup.network.options.contains(hardwareNetworkRefreshSeconds) else {
-                hardwareNetworkRefreshSeconds = HardwareRefreshGroup.network.defaultSeconds
+            let clamped = Self.clamped(hardwareCPUFrequencyBackgroundRefreshSeconds, to: CollectionCollector.cpuFrequency.backgroundRange)
+            if clamped != hardwareCPUFrequencyBackgroundRefreshSeconds {
+                hardwareCPUFrequencyBackgroundRefreshSeconds = clamped
                 return
             }
-            defaults.set(hardwareNetworkRefreshSeconds, forKey: Self.hardwareNetworkRefreshSecondsDefaultsKey)
+            defaults.set(hardwareCPUFrequencyBackgroundRefreshSeconds, forKey: Self.hardwareCPUFrequencyBackgroundRefreshSecondsDefaultsKey)
         }
     }
 
-    @Published var hardwareTemperatureRefreshSeconds: Int = HardwareRefreshGroup.temperature.defaultSeconds {
+    @Published var hardwareGPUUsageForegroundRefreshSeconds: Int = CollectionCollector.gpuUsage.foregroundDefaultSeconds {
         didSet {
-            guard HardwareRefreshGroup.temperature.options.contains(hardwareTemperatureRefreshSeconds) else {
-                hardwareTemperatureRefreshSeconds = HardwareRefreshGroup.temperature.defaultSeconds
+            let clamped = Self.clamped(hardwareGPUUsageForegroundRefreshSeconds, to: CollectionCollector.gpuUsage.foregroundRange)
+            if clamped != hardwareGPUUsageForegroundRefreshSeconds {
+                hardwareGPUUsageForegroundRefreshSeconds = clamped
                 return
             }
-            defaults.set(hardwareTemperatureRefreshSeconds, forKey: Self.hardwareTemperatureRefreshSecondsDefaultsKey)
+            defaults.set(hardwareGPUUsageForegroundRefreshSeconds, forKey: Self.hardwareGPUUsageForegroundRefreshSecondsDefaultsKey)
         }
     }
 
-    @Published var hardwareDiskRefreshSeconds: Int = HardwareRefreshGroup.disk.defaultSeconds {
+    @Published var hardwareGPUUsageBackgroundRefreshSeconds: Int = CollectionCollector.gpuUsage.backgroundDefaultSeconds {
         didSet {
-            guard HardwareRefreshGroup.disk.options.contains(hardwareDiskRefreshSeconds) else {
-                hardwareDiskRefreshSeconds = HardwareRefreshGroup.disk.defaultSeconds
+            let clamped = Self.clamped(hardwareGPUUsageBackgroundRefreshSeconds, to: CollectionCollector.gpuUsage.backgroundRange)
+            if clamped != hardwareGPUUsageBackgroundRefreshSeconds {
+                hardwareGPUUsageBackgroundRefreshSeconds = clamped
                 return
             }
-            defaults.set(hardwareDiskRefreshSeconds, forKey: Self.hardwareDiskRefreshSecondsDefaultsKey)
+            defaults.set(hardwareGPUUsageBackgroundRefreshSeconds, forKey: Self.hardwareGPUUsageBackgroundRefreshSecondsDefaultsKey)
         }
     }
 
-    /// Cadence for the high-usage app list; one value drives every list and is
-    /// decoupled from the per-group panel card cadence.
+    @Published var hardwareMemoryForegroundRefreshSeconds: Int = CollectionCollector.memory.foregroundDefaultSeconds {
+        didSet {
+            let clamped = Self.clamped(hardwareMemoryForegroundRefreshSeconds, to: CollectionCollector.memory.foregroundRange)
+            if clamped != hardwareMemoryForegroundRefreshSeconds {
+                hardwareMemoryForegroundRefreshSeconds = clamped
+                return
+            }
+            defaults.set(hardwareMemoryForegroundRefreshSeconds, forKey: Self.hardwareMemoryForegroundRefreshSecondsDefaultsKey)
+        }
+    }
+
+    @Published var hardwareMemoryBackgroundRefreshSeconds: Int = CollectionCollector.memory.backgroundDefaultSeconds {
+        didSet {
+            let clamped = Self.clamped(hardwareMemoryBackgroundRefreshSeconds, to: CollectionCollector.memory.backgroundRange)
+            if clamped != hardwareMemoryBackgroundRefreshSeconds {
+                hardwareMemoryBackgroundRefreshSeconds = clamped
+                return
+            }
+            defaults.set(hardwareMemoryBackgroundRefreshSeconds, forKey: Self.hardwareMemoryBackgroundRefreshSecondsDefaultsKey)
+        }
+    }
+
+    @Published var hardwareNetworkForegroundRefreshSeconds: Int = CollectionCollector.network.foregroundDefaultSeconds {
+        didSet {
+            let clamped = Self.clamped(hardwareNetworkForegroundRefreshSeconds, to: CollectionCollector.network.foregroundRange)
+            if clamped != hardwareNetworkForegroundRefreshSeconds {
+                hardwareNetworkForegroundRefreshSeconds = clamped
+                return
+            }
+            defaults.set(hardwareNetworkForegroundRefreshSeconds, forKey: Self.hardwareNetworkForegroundRefreshSecondsDefaultsKey)
+        }
+    }
+
+    @Published var hardwareNetworkBackgroundRefreshSeconds: Int = CollectionCollector.network.backgroundDefaultSeconds {
+        didSet {
+            let clamped = Self.clamped(hardwareNetworkBackgroundRefreshSeconds, to: CollectionCollector.network.backgroundRange)
+            if clamped != hardwareNetworkBackgroundRefreshSeconds {
+                hardwareNetworkBackgroundRefreshSeconds = clamped
+                return
+            }
+            defaults.set(hardwareNetworkBackgroundRefreshSeconds, forKey: Self.hardwareNetworkBackgroundRefreshSecondsDefaultsKey)
+        }
+    }
+
+    @Published var hardwareDiskForegroundRefreshSeconds: Int = CollectionCollector.diskThroughput.foregroundDefaultSeconds {
+        didSet {
+            let clamped = Self.clamped(hardwareDiskForegroundRefreshSeconds, to: CollectionCollector.diskThroughput.foregroundRange)
+            if clamped != hardwareDiskForegroundRefreshSeconds {
+                hardwareDiskForegroundRefreshSeconds = clamped
+                return
+            }
+            defaults.set(hardwareDiskForegroundRefreshSeconds, forKey: Self.hardwareDiskForegroundRefreshSecondsDefaultsKey)
+        }
+    }
+
+    @Published var hardwareDiskBackgroundRefreshSeconds: Int = CollectionCollector.diskThroughput.backgroundDefaultSeconds {
+        didSet {
+            let clamped = Self.clamped(hardwareDiskBackgroundRefreshSeconds, to: CollectionCollector.diskThroughput.backgroundRange)
+            if clamped != hardwareDiskBackgroundRefreshSeconds {
+                hardwareDiskBackgroundRefreshSeconds = clamped
+                return
+            }
+            defaults.set(hardwareDiskBackgroundRefreshSeconds, forKey: Self.hardwareDiskBackgroundRefreshSecondsDefaultsKey)
+        }
+    }
+
+    @Published var hardwareDiskCapacityForegroundRefreshSeconds: Int = CollectionCollector.diskCapacity.foregroundDefaultSeconds {
+        didSet {
+            let clamped = Self.clamped(hardwareDiskCapacityForegroundRefreshSeconds, to: CollectionCollector.diskCapacity.foregroundRange)
+            if clamped != hardwareDiskCapacityForegroundRefreshSeconds {
+                hardwareDiskCapacityForegroundRefreshSeconds = clamped
+                return
+            }
+            defaults.set(hardwareDiskCapacityForegroundRefreshSeconds, forKey: Self.hardwareDiskCapacityForegroundRefreshSecondsDefaultsKey)
+        }
+    }
+
+    @Published var hardwareDiskCapacityBackgroundRefreshSeconds: Int = CollectionCollector.diskCapacity.backgroundDefaultSeconds {
+        didSet {
+            let clamped = Self.clamped(hardwareDiskCapacityBackgroundRefreshSeconds, to: CollectionCollector.diskCapacity.backgroundRange)
+            if clamped != hardwareDiskCapacityBackgroundRefreshSeconds {
+                hardwareDiskCapacityBackgroundRefreshSeconds = clamped
+                return
+            }
+            defaults.set(hardwareDiskCapacityBackgroundRefreshSeconds, forKey: Self.hardwareDiskCapacityBackgroundRefreshSecondsDefaultsKey)
+        }
+    }
+
+    @Published var hardwareTemperatureForegroundRefreshSeconds: Int = CollectionCollector.temperature.foregroundDefaultSeconds {
+        didSet {
+            let clamped = Self.clamped(hardwareTemperatureForegroundRefreshSeconds, to: CollectionCollector.temperature.foregroundRange)
+            if clamped != hardwareTemperatureForegroundRefreshSeconds {
+                hardwareTemperatureForegroundRefreshSeconds = clamped
+                return
+            }
+            defaults.set(hardwareTemperatureForegroundRefreshSeconds, forKey: Self.hardwareTemperatureForegroundRefreshSecondsDefaultsKey)
+        }
+    }
+
+    @Published var hardwareTemperatureBackgroundRefreshSeconds: Int = CollectionCollector.temperature.backgroundDefaultSeconds {
+        didSet {
+            let clamped = Self.clamped(hardwareTemperatureBackgroundRefreshSeconds, to: CollectionCollector.temperature.backgroundRange)
+            if clamped != hardwareTemperatureBackgroundRefreshSeconds {
+                hardwareTemperatureBackgroundRefreshSeconds = clamped
+                return
+            }
+            defaults.set(hardwareTemperatureBackgroundRefreshSeconds, forKey: Self.hardwareTemperatureBackgroundRefreshSecondsDefaultsKey)
+        }
+    }
+
+    @Published var hardwareFanForegroundRefreshSeconds: Int = CollectionCollector.fan.foregroundDefaultSeconds {
+        didSet {
+            let clamped = Self.clamped(hardwareFanForegroundRefreshSeconds, to: CollectionCollector.fan.foregroundRange)
+            if clamped != hardwareFanForegroundRefreshSeconds {
+                hardwareFanForegroundRefreshSeconds = clamped
+                return
+            }
+            defaults.set(hardwareFanForegroundRefreshSeconds, forKey: Self.hardwareFanForegroundRefreshSecondsDefaultsKey)
+        }
+    }
+
+    @Published var hardwareFanBackgroundRefreshSeconds: Int = CollectionCollector.fan.backgroundDefaultSeconds {
+        didSet {
+            let clamped = Self.clamped(hardwareFanBackgroundRefreshSeconds, to: CollectionCollector.fan.backgroundRange)
+            if clamped != hardwareFanBackgroundRefreshSeconds {
+                hardwareFanBackgroundRefreshSeconds = clamped
+                return
+            }
+            defaults.set(hardwareFanBackgroundRefreshSeconds, forKey: Self.hardwareFanBackgroundRefreshSecondsDefaultsKey)
+        }
+    }
+
+    // Legacy single-cadence accessors. They address the foreground value so
+    // existing callers and old tests keep compiling; background has its own
+    // explicit property.
+
+    var hardwareCPUUsageRefreshSeconds: Int {
+        get { hardwareCPUUsageForegroundRefreshSeconds }
+        set { hardwareCPUUsageForegroundRefreshSeconds = newValue }
+    }
+
+    var hardwareCPUFrequencyRefreshSeconds: Int {
+        get { hardwareCPUFrequencyForegroundRefreshSeconds }
+        set { hardwareCPUFrequencyForegroundRefreshSeconds = newValue }
+    }
+
+    var hardwareGPUUsageRefreshSeconds: Int {
+        get { hardwareGPUUsageForegroundRefreshSeconds }
+        set { hardwareGPUUsageForegroundRefreshSeconds = newValue }
+    }
+
+    var hardwareMemoryRefreshSeconds: Int {
+        get { hardwareMemoryForegroundRefreshSeconds }
+        set { hardwareMemoryForegroundRefreshSeconds = newValue }
+    }
+
+    var hardwareNetworkRefreshSeconds: Int {
+        get { hardwareNetworkForegroundRefreshSeconds }
+        set { hardwareNetworkForegroundRefreshSeconds = newValue }
+    }
+
+    var hardwareDiskRefreshSeconds: Int {
+        get { hardwareDiskForegroundRefreshSeconds }
+        set { hardwareDiskForegroundRefreshSeconds = newValue }
+    }
+
+    var hardwareDiskCapacityRefreshSeconds: Int {
+        get { hardwareDiskCapacityForegroundRefreshSeconds }
+        set { hardwareDiskCapacityForegroundRefreshSeconds = newValue }
+    }
+
+    var hardwareTemperatureRefreshSeconds: Int {
+        get { hardwareTemperatureForegroundRefreshSeconds }
+        set { hardwareTemperatureForegroundRefreshSeconds = newValue }
+    }
+
+    var hardwareFanRefreshSeconds: Int {
+        get { hardwareFanForegroundRefreshSeconds }
+        set { hardwareFanForegroundRefreshSeconds = newValue }
+    }
+    /// Cadence for the high-usage app list. This is a preference: each list
+    /// still enforces its own floor (GPU 1 s, CPU/network 2 s, memory 6 s).
     @Published var hardwareTopAppsRefreshSeconds: Int = SettingsStore.defaultHardwareTopAppsRefreshSeconds {
         didSet {
-            guard Self.hardwareTopAppsRefreshOptions.contains(hardwareTopAppsRefreshSeconds) else {
-                hardwareTopAppsRefreshSeconds = Self.defaultHardwareTopAppsRefreshSeconds
+            let clamped = Self.clamped(hardwareTopAppsRefreshSeconds,
+                                       to: CollectionCollector.topApps.cadenceRange)
+            if clamped != hardwareTopAppsRefreshSeconds {
+                hardwareTopAppsRefreshSeconds = clamped
                 return
             }
             defaults.set(hardwareTopAppsRefreshSeconds, forKey: Self.hardwareTopAppsRefreshSecondsDefaultsKey)
         }
     }
 
-    /// Convenience accessor for the current value of one group.
-    func hardwareRefreshSeconds(for group: HardwareRefreshGroup) -> Int {
-        switch group {
-        case .cpuUsage: return hardwareCPUUsageRefreshSeconds
-        case .gpuUsage: return hardwareGPUUsageRefreshSeconds
-        case .memory: return hardwareMemoryRefreshSeconds
-        case .network: return hardwareNetworkRefreshSeconds
-        case .temperature: return hardwareTemperatureRefreshSeconds
-        case .disk: return hardwareDiskRefreshSeconds
+    @Published var hardwareUIRefreshIntervalSeconds: Int = SettingsStore.defaultHardwareUIRefreshIntervalSeconds {
+        didSet {
+            let clamped = Self.clamped(hardwareUIRefreshIntervalSeconds,
+                                       to: Self.hardwareUIRefreshIntervalRange)
+            if clamped != hardwareUIRefreshIntervalSeconds {
+                hardwareUIRefreshIntervalSeconds = clamped
+                return
+            }
+            defaults.set(hardwareUIRefreshIntervalSeconds,
+                         forKey: Self.hardwareUIRefreshIntervalSecondsDefaultsKey)
         }
     }
 
-    /// Panel/background cadence for a sampled metric, or `nil` for metrics the
-    /// hardware sampler never reads.
-    func hardwarePanelCadence(for id: HardwareMetricID) -> TimeInterval? {
-        guard let group = HardwareRefreshGroup.group(for: id) else { return nil }
-        return TimeInterval(hardwareRefreshSeconds(for: group))
+    func hardwareCadenceSeconds(for collector: CollectionCollector) -> Int {
+        hardwareCadenceSeconds(for: collector, context: .foreground)
+    }
+
+    func hardwareCadenceSeconds(
+        for collector: CollectionCollector,
+        context: CollectionSamplingContext
+    ) -> Int {
+        func pair(_ foreground: Int, _ background: Int) -> Int {
+            context == .foreground ? foreground : background
+        }
+        switch collector {
+        case .cpuUsage:
+            return pair(hardwareCPUUsageForegroundRefreshSeconds,
+                        hardwareCPUUsageBackgroundRefreshSeconds)
+        case .cpuFrequency:
+            return pair(hardwareCPUFrequencyForegroundRefreshSeconds,
+                        hardwareCPUFrequencyBackgroundRefreshSeconds)
+        case .gpuUsage:
+            return pair(hardwareGPUUsageForegroundRefreshSeconds,
+                        hardwareGPUUsageBackgroundRefreshSeconds)
+        case .memory:
+            return pair(hardwareMemoryForegroundRefreshSeconds,
+                        hardwareMemoryBackgroundRefreshSeconds)
+        case .network:
+            return pair(hardwareNetworkForegroundRefreshSeconds,
+                        hardwareNetworkBackgroundRefreshSeconds)
+        case .diskThroughput:
+            return pair(hardwareDiskForegroundRefreshSeconds,
+                        hardwareDiskBackgroundRefreshSeconds)
+        case .diskCapacity:
+            return pair(hardwareDiskCapacityForegroundRefreshSeconds,
+                        hardwareDiskCapacityBackgroundRefreshSeconds)
+        case .temperature:
+            return pair(hardwareTemperatureForegroundRefreshSeconds,
+                        hardwareTemperatureBackgroundRefreshSeconds)
+        case .fan:
+            return pair(hardwareFanForegroundRefreshSeconds,
+                        hardwareFanBackgroundRefreshSeconds)
+        case .topApps: return hardwareTopAppsRefreshSeconds
+        case .appEnergy: return Int(highEnergyAppsRefreshIntervalSeconds.rounded())
+        case .systemStatus: return Int(refreshIntervalOnBatterySeconds.rounded())
+        case .batteryDetails: return CollectionCollector.batteryDetails.defaultSeconds
+        }
+    }
+
+    func setHardwareCadenceSeconds(_ seconds: Int, for collector: CollectionCollector) {
+        setHardwareCadenceSeconds(seconds, for: collector, context: .foreground)
+    }
+
+    func setHardwareCadenceSeconds(
+        _ seconds: Int,
+        for collector: CollectionCollector,
+        context: CollectionSamplingContext
+    ) {
+        func setPair(_ foreground: inout Int, _ background: inout Int) {
+            if context == .foreground {
+                foreground = seconds
+            } else {
+                background = seconds
+            }
+        }
+        switch collector {
+        case .cpuUsage:
+            setPair(&hardwareCPUUsageForegroundRefreshSeconds,
+                    &hardwareCPUUsageBackgroundRefreshSeconds)
+        case .cpuFrequency:
+            setPair(&hardwareCPUFrequencyForegroundRefreshSeconds,
+                    &hardwareCPUFrequencyBackgroundRefreshSeconds)
+        case .gpuUsage:
+            setPair(&hardwareGPUUsageForegroundRefreshSeconds,
+                    &hardwareGPUUsageBackgroundRefreshSeconds)
+        case .memory:
+            setPair(&hardwareMemoryForegroundRefreshSeconds,
+                    &hardwareMemoryBackgroundRefreshSeconds)
+        case .network:
+            setPair(&hardwareNetworkForegroundRefreshSeconds,
+                    &hardwareNetworkBackgroundRefreshSeconds)
+        case .diskThroughput:
+            setPair(&hardwareDiskForegroundRefreshSeconds,
+                    &hardwareDiskBackgroundRefreshSeconds)
+        case .diskCapacity:
+            setPair(&hardwareDiskCapacityForegroundRefreshSeconds,
+                    &hardwareDiskCapacityBackgroundRefreshSeconds)
+        case .temperature:
+            setPair(&hardwareTemperatureForegroundRefreshSeconds,
+                    &hardwareTemperatureBackgroundRefreshSeconds)
+        case .fan:
+            setPair(&hardwareFanForegroundRefreshSeconds,
+                    &hardwareFanBackgroundRefreshSeconds)
+        case .topApps: hardwareTopAppsRefreshSeconds = seconds
+        case .appEnergy: highEnergyAppsRefreshIntervalSeconds = Double(seconds)
+        case .systemStatus:
+            refreshIntervalOnBatterySeconds = Double(seconds)
+            refreshIntervalOnPowerSeconds = Double(seconds)
+        case .batteryDetails: break
+        }
+    }
+
+    /// The preset whose values match every user-editable cadence, or nil when
+    /// at least one value has been changed individually.
+    var currentSamplingPreset: CollectionPreset? {
+        CollectionPreset.allCases.first { preset in
+            let values = preset.values
+            for collector in CollectionCollector.hardwareCollectors {
+                guard let pair = values[collector],
+                      pair.foreground == hardwareCadenceSeconds(for: collector, context: .foreground),
+                      pair.background == hardwareCadenceSeconds(for: collector, context: .background)
+                else { return false }
+            }
+            guard let topApps = values[.topApps],
+                  topApps.foreground == hardwareTopAppsRefreshSeconds,
+                  let appEnergy = values[.appEnergy],
+                  appEnergy.foreground == Int(highEnergyAppsRefreshIntervalSeconds.rounded()),
+                  let system = values[.systemStatus]
+            else { return false }
+            return Int(refreshIntervalOnBatterySeconds.rounded()) == system.foreground
+                && Int(refreshIntervalOnPowerSeconds.rounded()) == system.foreground
+        }
+    }
+
+    /// Applies all values of a preset. The caller is responsible for asking the
+    /// sampler to reschedule once; `samplingCadencePublisher` coalesces the
+    /// individual property writes.
+    func applySamplingProfile(_ preset: CollectionPreset) {
+        let values = preset.values
+        for collector in CollectionCollector.hardwareCollectors {
+            if let value = values[collector] {
+                setHardwareCadenceSeconds(value.foreground, for: collector, context: .foreground)
+                setHardwareCadenceSeconds(value.background, for: collector, context: .background)
+            }
+        }
+        if let system = values[.systemStatus] {
+            refreshIntervalOnBatterySeconds = Double(system.foreground)
+            refreshIntervalOnPowerSeconds = Double(system.foreground)
+        }
+        if let topApps = values[.topApps] {
+            hardwareTopAppsRefreshSeconds = topApps.foreground
+        }
+        if let appEnergy = values[.appEnergy] {
+            highEnergyAppsRefreshIntervalSeconds = Double(appEnergy.foreground)
+        }
+    }
+
+    /// Coalesced signal for any cadence change. `AppEnvironment` debounces this
+    /// and asks the sampler to recompute once.
+    var samplingCadencePublisher: AnyPublisher<Void, Never> {
+        let merged: [AnyPublisher<Void, Never>] = [
+            $hardwareCPUUsageForegroundRefreshSeconds.map { _ in () }.eraseToAnyPublisher(),
+            $hardwareCPUUsageBackgroundRefreshSeconds.map { _ in () }.eraseToAnyPublisher(),
+            $hardwareCPUFrequencyForegroundRefreshSeconds.map { _ in () }.eraseToAnyPublisher(),
+            $hardwareCPUFrequencyBackgroundRefreshSeconds.map { _ in () }.eraseToAnyPublisher(),
+            $hardwareGPUUsageForegroundRefreshSeconds.map { _ in () }.eraseToAnyPublisher(),
+            $hardwareGPUUsageBackgroundRefreshSeconds.map { _ in () }.eraseToAnyPublisher(),
+            $hardwareMemoryForegroundRefreshSeconds.map { _ in () }.eraseToAnyPublisher(),
+            $hardwareMemoryBackgroundRefreshSeconds.map { _ in () }.eraseToAnyPublisher(),
+            $hardwareNetworkForegroundRefreshSeconds.map { _ in () }.eraseToAnyPublisher(),
+            $hardwareNetworkBackgroundRefreshSeconds.map { _ in () }.eraseToAnyPublisher(),
+            $hardwareTemperatureForegroundRefreshSeconds.map { _ in () }.eraseToAnyPublisher(),
+            $hardwareTemperatureBackgroundRefreshSeconds.map { _ in () }.eraseToAnyPublisher(),
+            $hardwareFanForegroundRefreshSeconds.map { _ in () }.eraseToAnyPublisher(),
+            $hardwareFanBackgroundRefreshSeconds.map { _ in () }.eraseToAnyPublisher(),
+            $hardwareDiskForegroundRefreshSeconds.map { _ in () }.eraseToAnyPublisher(),
+            $hardwareDiskBackgroundRefreshSeconds.map { _ in () }.eraseToAnyPublisher(),
+            $hardwareDiskCapacityForegroundRefreshSeconds.map { _ in () }.eraseToAnyPublisher(),
+            $hardwareDiskCapacityBackgroundRefreshSeconds.map { _ in () }.eraseToAnyPublisher(),
+        ]
+        return Publishers.MergeMany(merged).eraseToAnyPublisher()
     }
 
     /// How many minutes of hardware history the detail trend keeps. One of the
@@ -1403,9 +2257,19 @@ final class SettingsStore: ObservableObject {
         }
     }
 
-    /// Whether the RAM ring reads as consumed or remaining (default consumed).
-    @Published var memoryRingDisplayMode: RingValueDisplayMode {
+    /// What the RAM ring shows: consumed, remaining, or memory pressure.
+    @Published var memoryRingDisplayMode: MemoryRingDisplayMode {
         didSet { defaults.set(memoryRingDisplayMode.rawValue, forKey: Self.memoryRingDisplayModeDefaultsKey) }
+    }
+
+    /// Whether the "Memory Used" figure counts purgeable pages. Off (the
+    /// default) subtracts them so the number reads lower; on matches Activity
+    /// Monitor.
+    @Published var includesPurgeableInMemoryUsed: Bool = false {
+        didSet {
+            defaults.set(includesPurgeableInMemoryUsed,
+                         forKey: Self.includesPurgeableInMemoryUsedDefaultsKey)
+        }
     }
 
     /// Whether the SSD ring reads as consumed or remaining (default consumed).
@@ -1494,6 +2358,10 @@ final class SettingsStore: ObservableObject {
         if bottomIndicatorMetric != metric {
             bottomIndicatorMetric = metric
         }
+        let centerMetric = connectionCenterMetric.withoutCPUGPUTemperature
+        if connectionCenterMetric != centerMetric {
+            connectionCenterMetric = centerMetric
+        }
     }
 
     /// Turn one ring card on or off. The final remaining ring cannot be removed.
@@ -1534,7 +2402,7 @@ final class SettingsStore: ObservableObject {
     var bluetoothAudioIconChoice: BluetoothAudioIconChoice {
         get {
             BluetoothAudioIconChoice.persisted(bluetoothAudioIconChoiceRawValue) { symbol in
-                NSImage(systemSymbolName: symbol, accessibilityDescription: nil) != nil
+                SymbolFallback.isAvailable(symbol)
             }
         }
         set { bluetoothAudioIconChoiceRawValue = newValue.rawValue }
@@ -1571,6 +2439,7 @@ final class SettingsStore: ObservableObject {
     @Published var bottomIndicatorSource: BottomIndicatorSource {
         didSet {
             defaults.set(bottomIndicatorSource.rawValue, forKey: Self.bottomIndicatorSourceDefaultsKey)
+            synchronizeSlotBindingFromLegacySettings(for: .footer)
         }
     }
 
@@ -1616,17 +2485,25 @@ final class SettingsStore: ObservableObject {
     /// The dot/arc style one bottom source draws with. Every source is
     /// independent; `.volume` keeps the original `volumeDisplayStyle` key.
     func bottomIndicatorStyle(for source: BottomIndicatorSource) -> VolumeDisplayStyle {
-        switch source {
-        case .volume, .hidden: return volumeDisplayStyle
-        case .wifi: return wifiBottomIndicatorStyle
-        case .battery: return batteryBottomIndicatorStyle
-        case .metric: return metricBottomIndicatorStyle
-        }
+        Self.iconBottomIndicatorStyle(
+            for: source,
+            volume: volumeDisplayStyle,
+            wifi: wifiBottomIndicatorStyle,
+            battery: batteryBottomIndicatorStyle,
+            metric: metricBottomIndicatorStyle
+        )
     }
 
     /// The dot/arc style the currently selected bottom source draws with.
     var effectiveBottomIndicatorStyle: VolumeDisplayStyle {
         bottomIndicatorStyle(for: bottomIndicatorSource)
+    }
+
+    @Published var ringShape: IconRingShape {
+        didSet {
+            guard ringShape != oldValue else { return }
+            defaults.set(ringShape.rawValue, forKey: Self.ringShapeDefaultsKey)
+        }
     }
 
     @Published var ringStrokeStyle: RingStrokeStyle {
@@ -1888,6 +2765,9 @@ final class SettingsStore: ObservableObject {
                 enabledPopupSections.map(\.rawValue).sorted(),
                 forKey: Self.enabledPopupSectionsDefaultsKey
             )
+            if !enabledPopupSections.contains(.quickActions) {
+                PersonalActions.shared.stopHiddenActions(keeping: [])
+            }
         }
     }
 
@@ -1919,6 +2799,19 @@ final class SettingsStore: ObservableObject {
             defaults.set(
                 popupPanelScrollAdjustsVolume,
                 forKey: Self.popupPanelScrollAdjustsVolumeDefaultsKey
+            )
+        }
+    }
+
+    /// Whether the wheel over a panel level slider (volume, brightness, audio
+    /// input) changes its value. When off, those sliders let the wheel scroll
+    /// the panel instead, so a long panel can be scrolled without changing a
+    /// level by accident (issue #417).
+    @Published var popupPanelScrollWheelAdjustsSliders: Bool {
+        didSet {
+            defaults.set(
+                popupPanelScrollWheelAdjustsSliders,
+                forKey: Self.popupPanelScrollWheelAdjustsSlidersDefaultsKey
             )
         }
     }
@@ -2373,6 +3266,7 @@ final class SettingsStore: ObservableObject {
         nearbyBLESelections = updated
     }
 
+
     func movePopupSections(
         fromOffsets source: IndexSet,
         toOffset destination: Int
@@ -2405,6 +3299,48 @@ final class SettingsStore: ObservableObject {
         }
     }
 
+    // MARK: - Quick actions (#395)
+
+    func isQuickActionEnabled(_ action: QuickActionID) -> Bool {
+        quickActionIDs.contains(action)
+    }
+
+    /// Checks or unchecks one action in the single Settings list. Unchecking
+    /// only removes it from the panel (and keeps its place in the list order),
+    /// so rechecking later restores it where the user left it.
+    func setQuickAction(_ action: QuickActionID, enabled: Bool) {
+        if enabled {
+            guard quickActionOrder.contains(action),
+                  !quickActionIDs.contains(action) else { return }
+            let membership = Set(quickActionIDs + [action])
+            quickActionIDs = quickActionOrder.filter { membership.contains($0) }
+        } else {
+            guard quickActionIDs.contains(action) else { return }
+            quickActionIDs.removeAll { $0 == action }
+        }
+    }
+
+    /// Reorders the whole list (enabled and hidden actions together), then
+    /// keeps the panel's enabled subset in the same order. The source and
+    /// destination are the offsets the SwiftUI `List` reports.
+    func moveQuickActions(fromOffsets source: IndexSet, toOffset destination: Int) {
+        guard !source.isEmpty,
+              source.allSatisfy({ quickActionOrder.indices.contains($0) }),
+              (0...quickActionOrder.count).contains(destination) else {
+            return
+        }
+        let enabled = Set(quickActionIDs)
+        let moved = source.map { quickActionOrder[$0] }
+        let remaining = quickActionOrder.enumerated()
+            .filter { !source.contains($0.offset) }
+            .map(\.element)
+        let insertionOffset = destination - source.filter { $0 < destination }.count
+        var reordered = remaining
+        reordered.insert(contentsOf: moved, at: min(insertionOffset, reordered.count))
+        quickActionOrder = reordered
+        quickActionIDs = reordered.filter { enabled.contains($0) }
+    }
+
     func moveHardwareMonitorMetrics(fromOffsets source: IndexSet, toOffset destination: Int) {
         guard !source.isEmpty,
               source.allSatisfy({ hardwareMonitorMetricOrder.indices.contains($0) }),
@@ -2430,8 +3366,23 @@ final class SettingsStore: ObservableObject {
     }
 
     var isBatterySymbolSizeEnabled: Bool {
-        [batteryOnBatteryMarker, batteryChargingMarker, batteryConnectedMarker, batteryNoBatteryMarker]
-            .contains { $0 != .hidden }
+        Self.batterySymbolSizeIsEnabled(
+            onBattery: batteryOnBatteryMarker,
+            charging: batteryChargingMarker,
+            connected: batteryConnectedMarker,
+            noBattery: batteryNoBatteryMarker
+        )
+    }
+
+    /// The single rule behind `isBatterySymbolSizeEnabled`, shared with the
+    /// instance editors so both read the same answer from the layered fields.
+    static func batterySymbolSizeIsEnabled(
+        onBattery: BatteryTopMarker,
+        charging: BatteryTopMarker,
+        connected: BatteryTopMarker,
+        noBattery: BatteryTopMarker
+    ) -> Bool {
+        [onBattery, charging, connected, noBattery].contains { $0 != .hidden }
     }
 
     /// Re-reads the macOS charge limit into the full-ring level.
@@ -2479,7 +3430,7 @@ final class SettingsStore: ObservableObject {
             splitGapProgress: batterySplitGapProgress,
             usesStatusColors: usesBatteryStatusColors,
             criticalThreshold: Int(batteryCriticalThreshold.rounded()),
-            fullThreshold: Int(Self.clampedBatteryFullThreshold(batteryFullThreshold)),
+            fullThreshold: Int(batteryFullThreshold.rounded()),
             textScale: batterySymbolScale * BatteryIconOptions.defaultTextScale,
             ringStrokeScale: ringStrokeStyle.scale,
             batteryStatusColors: batteryStatusColors,
@@ -2498,6 +3449,8 @@ final class SettingsStore: ObservableObject {
             showsWiFiIconForTemporaryConnection: showsWiFiIconForTemporaryConnection,
             showsWiFiIconForInternetSharing: showsWiFiIconForInternetSharing,
             centerSource: connectionCenterSource,
+            centerMetric: connectionCenterMetric,
+            centerCustomIcon: connectionCenterCustomIcon,
             prioritizesNetworkErrors: prioritizesNetworkErrors,
             wifiScale: wifiSymbolScale
         )
@@ -2508,16 +3461,19 @@ final class SettingsStore: ObservableObject {
     /// the main live preview uses those), but they still need the volume colour.
     var bluetoothVolumePreviewOptions: BluetoothAudioIconOptions {
         BluetoothAudioIconOptions(
-            usesVolumeColor: usesBluetoothAudioVolumeColor
+            usesVolumeColor: usesBluetoothAudioVolumeColor,
+            volumeColorRole: bluetoothVolumeColorRole
         )
     }
 
     var bluetoothAudioIconOptions: BluetoothAudioIconOptions {
         BluetoothAudioIconOptions(
+            iconColor: bluetoothIconColor,
             usesVolumeColor: usesBluetoothAudioVolumeColor,
-            symbolScale: bluetoothSymbolScale,
+            symbolScale: wifiSymbolScale,
             networkIconSymbolOverride: bluetoothNetworkIconSymbolName,
-            iconChoice: bluetoothAudioIconChoice
+            iconChoice: bluetoothAudioIconChoice,
+            volumeColorRole: bluetoothVolumeColorRole
         )
     }
 
@@ -2633,11 +3589,56 @@ final class SettingsStore: ObservableObject {
         self.defaults = defaults
         self.persistCoalescingInterval = persistCoalescingInterval
         self.isDevelopmentBuild = isDevelopmentBuild
+        self.statusPanelShortcut = defaults
+            .data(forKey: Self.statusPanelShortcutDefaultsKey)
+            .flatMap { try? JSONDecoder().decode(StatusPanelShortcut.self, from: $0) }
         let appleMigration = AppleDeviceSettingsMigration.migrate(defaults: defaults)
+        let hadLegacyInstallMarker =
+            defaults.bool(forKey: Self.sparkleHasLaunchedBeforeDefaultsKey)
+            || defaults.bool(forKey: Self.hasSeenIconGuideDefaultsKey)
+            || defaults.bool(forKey: Self.hasCompletedIconGuideOnboardingDefaultsKey)
+        if let storedConsentVersion = defaults.object(
+            forKey: Self.telemetryConsentVersionDefaultsKey
+        ) as? Int {
+            self.telemetryConsentVersion = storedConsentVersion
+            self.sharesAnonymousAnalytics = defaults.bool(
+                forKey: Self.sharesAnonymousAnalyticsDefaultsKey
+            )
+        } else if hadLegacyInstallMarker {
+            self.telemetryConsentVersion = TelemetryConsent.currentVersion
+            self.sharesAnonymousAnalytics = false
+            defaults.set(false, forKey: Self.sharesAnonymousAnalyticsDefaultsKey)
+            defaults.set(
+                TelemetryConsent.currentVersion,
+                forKey: Self.telemetryConsentVersionDefaultsKey
+            )
+        } else {
+            self.telemetryConsentVersion = 0
+            self.sharesAnonymousAnalytics = false
+            defaults.set(false, forKey: Self.sharesAnonymousAnalyticsDefaultsKey)
+            defaults.set(0, forKey: Self.telemetryConsentVersionDefaultsKey)
+        }
         let storedTrustedMetadata = Self.decodedTrustedAppleDeviceMetadata(
             defaults.data(forKey: Self.trustedAppleDeviceMetadataDefaultsKey)
         )
+        if defaults.object(forKey: Self.hasCompletedIconGuideOnboardingDefaultsKey) != nil {
+            self.hasCompletedIconGuideOnboarding = defaults.bool(
+                forKey: Self.hasCompletedIconGuideOnboardingDefaultsKey
+            )
+        } else {
+            // Sparkle writes this before its first update check. AppDelegate requests
+            // onboarding before starting Sparkle, so its presence identifies upgrades.
+            let isExistingInstallation =
+                defaults.bool(forKey: Self.sparkleHasLaunchedBeforeDefaultsKey)
+                || defaults.bool(forKey: Self.hasSeenIconGuideDefaultsKey)
+            self.hasCompletedIconGuideOnboarding = isExistingInstallation
+            defaults.set(
+                isExistingInstallation,
+                forKey: Self.hasCompletedIconGuideOnboardingDefaultsKey
+            )
+        }
         let storedIconSize = (defaults.object(forKey: Self.iconSizeDefaultsKey) as? NSNumber)?.doubleValue
+        let storedRingShape = defaults.string(forKey: Self.ringShapeDefaultsKey)
         let storedCriticalThreshold = (defaults.object(forKey: Self.batteryCriticalThresholdDefaultsKey) as? NSNumber)?.doubleValue
         let storedFullThreshold = (defaults.object(forKey: Self.batteryFullThresholdDefaultsKey) as? NSNumber)?.doubleValue
         let storedRestoreLimit = (defaults.object(
@@ -2702,6 +3703,26 @@ final class SettingsStore: ObservableObject {
         let storedEnabledPopupSections = defaults.stringArray(
             forKey: Self.enabledPopupSectionsDefaultsKey
         )
+        let storedQuickActionOrder = defaults.stringArray(
+            forKey: Self.quickActionOrderDefaultsKey
+        )
+        let storedQuickActionIDs = defaults.stringArray(
+            forKey: Self.quickActionIDsDefaultsKey
+        )
+        let storedQuickActionColumns = defaults.string(
+            forKey: Self.quickActionColumnsDefaultsKey
+        )
+        let storedQuickActionTileHeight = defaults.string(
+            forKey: Self.quickActionTileHeightDefaultsKey
+        )
+        // Only read to migrate a pre-#395 installation. The stored list, once
+        // present, is authoritative and this value is never consulted again.
+        let legacyShowsKeepScreenButton = defaults.object(
+            forKey: Self.showsKeepScreenButtonDefaultsKey
+        ) as? Bool ?? true
+        let legacyShowsLidSleepButton = defaults.object(
+            forKey: Self.showsLidSleepButtonDefaultsKey
+        ) as? Bool ?? true
         let storedHardwareMetricOrder = defaults.stringArray(
             forKey: Self.hardwareMonitorMetricOrderDefaultsKey
         )
@@ -2718,12 +3739,31 @@ final class SettingsStore: ObservableObject {
             forKey: Self.popupVolumeScrollDirectionDefaultsKey
         )
 
+        let storedAppIconPlacement = defaults.string(forKey: Self.appIconPlacementDefaultsKey)
+        self.appIconPlacement = storedAppIconPlacement
+            .flatMap(AppIconPlacement.init(rawValue:))
+            ?? .menuBar
+        let storedDockIconBackgroundPreference = defaults.string(
+            forKey: Self.dockIconBackgroundPreferenceDefaultsKey
+        )
+        self.dockIconBackgroundPreference = storedDockIconBackgroundPreference
+            .flatMap(DockIconBackgroundPreference.init(rawValue:))
+            ?? .system
+        let storedStatusTrioAppearance = defaults.string(
+            forKey: Self.statusTrioAppearanceDefaultsKey
+        )
+        self.statusTrioAppearance = storedStatusTrioAppearance
+            .flatMap(StatusTrioAppearance.init(rawValue:))
+            ?? .system
         let storedPanelBackgroundStyle = defaults.string(
             forKey: Self.panelBackgroundStyleDefaultsKey
         )
         self.panelBackgroundStyle = PanelBackgroundStyle.resolved(
             storedPanelBackgroundStyle.flatMap(PanelBackgroundStyle.init(rawValue:))
         )
+        self.panelOpenAnimation = defaults.string(
+            forKey: Self.panelOpenAnimationDefaultsKey
+        ).flatMap(PanelOpenAnimation.init(rawValue:)) ?? .fade
         let storedPanelLevelSliderColor = defaults.string(
             forKey: Self.panelLevelSliderColorDefaultsKey
         )
@@ -2740,6 +3780,7 @@ final class SettingsStore: ObservableObject {
             .flatMap(MenuBarRightClickAction.init(rawValue:))
             ?? .contextMenu
         self.iconSize = Self.clampedIconSize(storedIconSize ?? Self.defaultIconSize)
+        self.ringShape = storedRingShape.flatMap(IconRingShape.init(rawValue:)) ?? Self.defaultRingShape
         // #315 migration inputs: the old two booleans plus the connected choice.
         let legacyShowsPercentage = defaults.object(forKey: Self.showsBatteryPercentageDefaultsKey) as? Bool ?? true
         self.showsBatteryPowerFlow = defaults.object(forKey: Self.showsBatteryPowerFlowDefaultsKey) as? Bool ?? true
@@ -2747,10 +3788,11 @@ final class SettingsStore: ObservableObject {
             forKey: Self.useBetterDisplayCombinedBrightnessDefaultsKey
         ) as? Bool ?? false
         self.showsBatteryPowerInfoBar = defaults.object(forKey: Self.showsBatteryPowerInfoBarDefaultsKey) as? Bool ?? false
-        self.showsKeepScreenButton = defaults.object(forKey: Self.showsKeepScreenButtonDefaultsKey) as? Bool ?? true
-        self.showsLidSleepButton = defaults.object(forKey: Self.showsLidSleepButtonDefaultsKey) as? Bool ?? true
         self.allowLidSleepOnBattery = defaults.object(forKey: Self.allowLidSleepOnBatteryDefaultsKey) as? Bool ?? true
         self.autoDisableLidSleepOnLowBattery = defaults.object(forKey: Self.autoDisableLidSleepOnLowBatteryDefaultsKey) as? Bool ?? true
+        self.turnsOffBuiltinDisplayOnLidClose = defaults.object(
+            forKey: Self.turnsOffBuiltinDisplayOnLidCloseDefaultsKey
+        ) as? Bool ?? true
         self.showsHighEnergyApps = defaults.object(forKey: Self.showsHighEnergyAppsDefaultsKey) as? Bool ?? false
         self.highEnergyAppsRefreshIntervalSeconds = Self.clampedHighEnergyAppsRefreshInterval(
             defaults.object(forKey: Self.highEnergyAppsRefreshIntervalDefaultsKey) as? Double
@@ -2758,6 +3800,17 @@ final class SettingsStore: ObservableObject {
         )
         self.showsChargeToFullNowButton = defaults.object(
             forKey: Self.showsChargeToFullNowButtonDefaultsKey
+        ) as? Bool ?? true
+        self.enablesChargeToFullCancel = defaults.object(
+            forKey: Self.enablesChargeToFullCancelDefaultsKey
+        ) as? Bool ?? false
+        self.showsLegacyChargeToFullButton = defaults.object(
+            forKey: Self.showsLegacyChargeToFullButtonDefaultsKey
+        ) as? Bool ?? false
+        self.legacySleepPolicy = (defaults.string(forKey: Self.legacySleepPolicyDefaultsKey)
+            .flatMap(LegacySleepPolicy.init(rawValue:))) ?? .pauseCharging
+        self.showsBatteryPowerModeButtons = defaults.object(
+            forKey: Self.showsBatteryPowerModeButtonsDefaultsKey
         ) as? Bool ?? true
         let legacyShowsCharging = defaults.object(forKey: Self.showsChargingIndicatorDefaultsKey) as? Bool ?? true
         let legacyChargingEffect = defaults.object(
@@ -2916,6 +3969,10 @@ final class SettingsStore: ObservableObject {
             storedAutoThreshold ?? Self.defaultAutoLowPowerThreshold
         )
         self.batteryCriticalThreshold = clampedCritical
+        self.lowPowerAutoDisableThreshold = Self.clampedLowPowerAutoDisableThreshold(
+            (defaults.object(forKey: Self.lowPowerAutoDisableThresholdDefaultsKey) as? NSNumber)?.doubleValue
+                ?? Self.defaultLowPowerAutoDisableThreshold
+        )
         self.batteryFullThreshold = Self.clampedBatteryFullThreshold(
             storedFullThreshold ?? Self.defaultBatteryFullThreshold
         )
@@ -2967,6 +4024,18 @@ final class SettingsStore: ObservableObject {
             source = .network
         }
         self.connectionCenterSource = source
+        self.connectionCenterMetric = defaults
+            .string(forKey: Self.connectionCenterMetricDefaultsKey)
+            .flatMap(HardwareMonitorMetric.init(rawValue:))
+            ?? Self.defaultConnectionCenterMetric
+        self.connectionCenterCustomIcon = defaults
+            .data(forKey: Self.connectionCenterCustomIconDefaultsKey)
+            .flatMap { data in
+                guard let icon = try? JSONDecoder().decode(MenuBarIconSpec.self, from: data) else {
+                    return nil
+                }
+                return Self.drawableCenterCustomIcon(icon)
+            }
         let storedMarkerStyle = defaults.string(
             forKey: Self.inputSourceMarkerStyleDefaultsKey
         )
@@ -2990,9 +4059,32 @@ final class SettingsStore: ObservableObject {
                     Self.prioritizesNetworkErrorsOverBluetoothAudioDefaultsKey] {
             defaults.removeObject(forKey: key)
         }
+        if let storedBluetoothIconColor = defaults.string(forKey: Self.bluetoothIconColorDefaultsKey) {
+            self.bluetoothIconColor = BluetoothIconColorSelection(
+                storageValue: storedBluetoothIconColor
+            )
+        } else if let legacyIconColor = defaults.object(
+            forKey: "usesBluetoothAudioIconColor"
+        ) as? Bool {
+            // Migrate the short-lived boolean this branch shipped first.
+            self.bluetoothIconColor = legacyIconColor ? .systemBlue : .primary
+        } else {
+            self.bluetoothIconColor = .default
+        }
         self.usesBluetoothAudioVolumeColor = defaults.object(
             forKey: Self.usesBluetoothAudioVolumeColorDefaultsKey
         ) as? Bool ?? false
+        if let storedBluetoothVolumeColor = defaults.string(forKey: Self.bluetoothVolumeColorDefaultsKey) {
+            self.bluetoothVolumeColor = BluetoothVolumeColorSelection(
+                storageValue: storedBluetoothVolumeColor)
+        } else {
+            // Migrate the old "use blue" switch onto the blue preset.
+            let legacyBlueEnabled = defaults.object(
+                forKey: Self.usesBluetoothAudioVolumeColorDefaultsKey) as? Bool ?? false
+            self.bluetoothVolumeColor = legacyBlueEnabled
+                ? .custom(BluetoothVolumeColorSelection.legacyBlue)
+                : .automatic
+        }
         self.showsBluetoothBatteryLevels = defaults.object(
             forKey: Self.showsBluetoothBatteryLevelsDefaultsKey
         ) as? Bool ?? true
@@ -3006,6 +4098,9 @@ final class SettingsStore: ObservableObject {
         ) as? Bool ?? false
         self.autoEnablesLowPowerMode = defaults.object(
             forKey: Self.autoEnablesLowPowerModeDefaultsKey
+        ) as? Bool ?? false
+        self.autoDisablesLowPowerModeAtThreshold = defaults.object(
+            forKey: Self.autoDisablesLowPowerModeAtThresholdDefaultsKey
         ) as? Bool ?? false
         self.showsNearbyBluetoothBatteryDevices = defaults.object(
             forKey: Self.showsNearbyBluetoothBatteryDevicesDefaultsKey
@@ -3171,6 +4266,41 @@ final class SettingsStore: ObservableObject {
         self.popupSectionOrder = Self.sanitizedPopupSectionOrder(
             storedPopupSectionOrder ?? []
         )
+        let resolvedQuickActions = Self.resolvedQuickActionConfiguration(
+            storedOrder: storedQuickActionOrder,
+            storedEnabled: storedQuickActionIDs,
+            legacyShowsKeepScreenButton: legacyShowsKeepScreenButton,
+            legacyShowsLidSleepButton: legacyShowsLidSleepButton
+        )
+        self.quickActionOrder = resolvedQuickActions.order
+        self.quickActionIDs = resolvedQuickActions.enabled
+        self.quickActionColumns = storedQuickActionColumns
+            .flatMap(QuickActionColumns.init(rawValue:))
+            ?? .four
+        self.quickActionTileHeight = storedQuickActionTileHeight
+            .flatMap(QuickActionTileHeight.init(rawValue:))
+            ?? .standard
+        self.appearanceToggleKeepsAutomatic = defaults.object(
+            forKey: Self.appearanceToggleKeepsAutomaticDefaultsKey
+        ) as? Bool ?? false
+        if storedQuickActionOrder != resolvedQuickActions.order.map(\.rawValue) {
+            defaults.set(
+                resolvedQuickActions.order.map(\.rawValue),
+                forKey: Self.quickActionOrderDefaultsKey
+            )
+        }
+        if storedQuickActionIDs != resolvedQuickActions.enabled.map(\.rawValue) {
+            defaults.set(
+                resolvedQuickActions.enabled.map(\.rawValue),
+                forKey: Self.quickActionIDsDefaultsKey
+            )
+        }
+        if storedQuickActionOrder == nil || storedQuickActionIDs == nil {
+            defaults.set(
+                Self.quickActionConfigurationVersion,
+                forKey: Self.quickActionConfigurationVersionDefaultsKey
+            )
+        }
         var resolvedEnabledPopupSections = Self.sanitizedEnabledPopupSections(
             storedEnabledPopupSections
         )
@@ -3181,13 +4311,6 @@ final class SettingsStore: ObservableObject {
         let storedPanelScrollAdjustsVolume = defaults.object(
             forKey: Self.popupPanelScrollAdjustsVolumeDefaultsKey
         ) as? Bool
-        // Eave has no Sparkle or onboarding marker. Keys that are only written
-        // once the user changes a value stand in for "this install predates the
-        // option": an untouched old install keeps its previous scroll behaviour,
-        // a brand-new install gets the new default.
-        let hadLegacyInstallMarker = defaults.object(forKey: Self.iconSizeDefaultsKey) != nil
-            || defaults.object(forKey: Self.refreshIntervalDefaultsKey) != nil
-            || defaults.object(forKey: Self.batteryCriticalThresholdDefaultsKey) != nil
         let resolvedPanelScrollAdjustsVolume = Self.resolvedPanelScrollAdjustsVolume(
             storedValue: storedPanelScrollAdjustsVolume,
             legacyMaster: storedLegacyPopupScrollMaster,
@@ -3201,6 +4324,9 @@ final class SettingsStore: ObservableObject {
                 forKey: Self.popupPanelScrollAdjustsVolumeDefaultsKey
             )
         }
+        self.popupPanelScrollWheelAdjustsSliders = defaults.object(
+            forKey: Self.popupPanelScrollWheelAdjustsSlidersDefaultsKey
+        ) as? Bool ?? Self.defaultPopupPanelScrollWheelAdjustsSliders
         let migratedHardwareMetricOrder = Self.sanitizedHardwareMonitorMetricOrder(storedHardwareMetricOrder ?? [])
         self.hardwareMonitorMetricOrder = migratedHardwareMetricOrder
         let migratedHardwareOrderRaw = migratedHardwareMetricOrder.map(\.rawValue)
@@ -3241,6 +4367,9 @@ final class SettingsStore: ObservableObject {
         self.popupVolumeScrollFeedbackOverride = defaults.object(
             forKey: Self.popupVolumeScrollFeedbackDefaultsKey
         ) as? Bool
+        self._airPodsIconDeviceAddress = defaults.string(forKey: "airPodsIconDeviceAddress")
+        self._connectedBluetoothIconDeviceAddress = defaults.string(forKey: "connectedBluetoothIconDeviceAddress")
+        self._refreshesAirPodsBatteryForIcon = defaults.bool(forKey: "refreshesAirPodsBatteryForIcon")
         self.outerRingContent = OuterRingContent(
             rawValue: defaults.string(forKey: Self.outerRingContentDefaultsKey) ?? ""
         ) ?? .systemBattery
@@ -3256,8 +4385,6 @@ final class SettingsStore: ObservableObject {
             .map(BluetoothIconColorSelection.init(storageValue:)) ?? .primary
         self.airPodsSingleArcColor = defaults.string(forKey: Self.airPodsSingleArcColorDefaultsKey)
             .map(BluetoothIconColorSelection.init(storageValue:)) ?? .primary
-        let storedAirPodsIconDevice = defaults.string(forKey: Self.airPodsIconDeviceAddressDefaultsKey)
-        self.airPodsIconDeviceAddress = storedAirPodsIconDevice?.isEmpty == false ? storedAirPodsIconDevice : nil
         if let rawFallback = defaults.string(forKey: Self.airPodsRingFallbackDefaultsKey),
            let fallback = AirPodsRingFallback(rawValue: rawFallback) {
             self.airPodsRingFallback = fallback
@@ -3266,6 +4393,7 @@ final class SettingsStore: ObservableObject {
             // both resolve to the battery fallback now that "no fallback" is gone.
             self.airPodsRingFallback = .battery
         }
+        self.menuBarInstances = MenuBarInstancesPersistence.load(from: defaults)
         if let data = defaults.data(forKey: Self.hardwareRingConfigurationDefaultsKey),
            let decoded = try? JSONDecoder().decode(HardwareRingConfiguration.self, from: data) {
             self.hardwareRingConfiguration = decoded.normalized().migratingLegacyTopIcon()
@@ -3295,33 +4423,118 @@ final class SettingsStore: ObservableObject {
             ?? Self.defaultHardwareBackgroundHistoryEnabled
         let storedTopApps = defaults.object(forKey: Self.hardwareTopAppsRefreshSecondsDefaultsKey) as? Int
             ?? Self.defaultHardwareTopAppsRefreshSeconds
-        self.hardwareTopAppsRefreshSeconds = Self.hardwareTopAppsRefreshOptions.contains(storedTopApps)
-            ? storedTopApps : Self.defaultHardwareTopAppsRefreshSeconds
-        // Per-group cadences. A legacy single panel interval seeds each group on
-        // first run so an existing user keeps their slower choice; otherwise the
-        // group default (its metric floor) applies.
+        self.hardwareTopAppsRefreshSeconds = Self.clamped(
+            storedTopApps,
+            to: CollectionCollector.topApps.cadenceRange)
+        self.hardwareUIRefreshIntervalSeconds = Self.clamped(
+            defaults.object(forKey: Self.hardwareUIRefreshIntervalSecondsDefaultsKey) as? Int
+                ?? Self.defaultHardwareUIRefreshIntervalSeconds,
+            to: Self.hardwareUIRefreshIntervalRange)
+        // Per-collector cadences. The old single value is copied to both the
+        // foreground and background channels on first launch; no Preset-specific
+        // remapping and no silent frequency change.
         let legacyPanelSeconds = defaults.object(forKey: Self.hardwarePanelRefreshSecondsDefaultsKey) as? Int
-        func seedGroup(_ group: HardwareRefreshGroup, _ key: String) -> Int {
-            if let stored = defaults.object(forKey: key) as? Int, group.options.contains(stored) {
-                return stored
+        func seedCadencePair(
+            _ collector: CollectionCollector,
+            oldKey: String,
+            foregroundKey: String,
+            backgroundKey: String,
+            includeLegacyPanel: Bool = true
+        ) -> (Int, Int) {
+            let old = defaults.object(forKey: oldKey) as? Int
+            let base: Int
+            if let old {
+                base = old
+            } else if includeLegacyPanel,
+                      let legacyPanelSeconds,
+                      legacyPanelSeconds > collector.defaultSeconds {
+                base = legacyPanelSeconds
+            } else {
+                base = collector.defaultSeconds
             }
-            if let legacyPanelSeconds, legacyPanelSeconds > group.defaultSeconds {
-                return min(max(legacyPanelSeconds, group.defaultSeconds), 8)
+            let storedForeground = defaults.object(forKey: foregroundKey) as? Int
+            let storedBackground = defaults.object(forKey: backgroundKey) as? Int
+            let foreground = Self.clamped(
+                storedForeground ?? base,
+                to: collector.foregroundRange)
+            let background = Self.clamped(
+                storedBackground ?? base,
+                to: collector.backgroundRange)
+            if storedForeground == nil {
+                defaults.set(foreground, forKey: foregroundKey)
             }
-            return group.defaultSeconds
+            if storedBackground == nil {
+                defaults.set(background, forKey: backgroundKey)
+            }
+            return (foreground, background)
         }
-        self.hardwareCPUUsageRefreshSeconds =
-            seedGroup(.cpuUsage, Self.hardwareCPUUsageRefreshSecondsDefaultsKey)
-        self.hardwareGPUUsageRefreshSeconds =
-            seedGroup(.gpuUsage, Self.hardwareGPUUsageRefreshSecondsDefaultsKey)
-        self.hardwareMemoryRefreshSeconds =
-            seedGroup(.memory, Self.hardwareMemoryRefreshSecondsDefaultsKey)
-        self.hardwareNetworkRefreshSeconds =
-            seedGroup(.network, Self.hardwareNetworkRefreshSecondsDefaultsKey)
-        self.hardwareTemperatureRefreshSeconds =
-            seedGroup(.temperature, Self.hardwareTemperatureRefreshSecondsDefaultsKey)
-        self.hardwareDiskRefreshSeconds =
-            seedGroup(.disk, Self.hardwareDiskRefreshSecondsDefaultsKey)
+        let cPUUsageSides = seedCadencePair(
+            .cpuUsage,
+            oldKey: Self.hardwareCPUUsageRefreshSecondsDefaultsKey,
+            foregroundKey: Self.hardwareCPUUsageForegroundRefreshSecondsDefaultsKey,
+            backgroundKey: Self.hardwareCPUUsageBackgroundRefreshSecondsDefaultsKey)
+        self.hardwareCPUUsageForegroundRefreshSeconds = cPUUsageSides.0
+        self.hardwareCPUUsageBackgroundRefreshSeconds = cPUUsageSides.1
+        let cPUFrequencySides = seedCadencePair(
+            .cpuFrequency,
+            oldKey: Self.hardwareCPUFrequencyRefreshSecondsDefaultsKey,
+            foregroundKey: Self.hardwareCPUFrequencyForegroundRefreshSecondsDefaultsKey,
+            backgroundKey: Self.hardwareCPUFrequencyBackgroundRefreshSecondsDefaultsKey,
+            includeLegacyPanel: false)
+        self.hardwareCPUFrequencyForegroundRefreshSeconds = cPUFrequencySides.0
+        self.hardwareCPUFrequencyBackgroundRefreshSeconds = cPUFrequencySides.1
+        let gPUUsageSides = seedCadencePair(
+            .gpuUsage,
+            oldKey: Self.hardwareGPUUsageRefreshSecondsDefaultsKey,
+            foregroundKey: Self.hardwareGPUUsageForegroundRefreshSecondsDefaultsKey,
+            backgroundKey: Self.hardwareGPUUsageBackgroundRefreshSecondsDefaultsKey)
+        self.hardwareGPUUsageForegroundRefreshSeconds = gPUUsageSides.0
+        self.hardwareGPUUsageBackgroundRefreshSeconds = gPUUsageSides.1
+        let memorySides = seedCadencePair(
+            .memory,
+            oldKey: Self.hardwareMemoryRefreshSecondsDefaultsKey,
+            foregroundKey: Self.hardwareMemoryForegroundRefreshSecondsDefaultsKey,
+            backgroundKey: Self.hardwareMemoryBackgroundRefreshSecondsDefaultsKey)
+        self.hardwareMemoryForegroundRefreshSeconds = memorySides.0
+        self.hardwareMemoryBackgroundRefreshSeconds = memorySides.1
+        let networkSides = seedCadencePair(
+            .network,
+            oldKey: Self.hardwareNetworkRefreshSecondsDefaultsKey,
+            foregroundKey: Self.hardwareNetworkForegroundRefreshSecondsDefaultsKey,
+            backgroundKey: Self.hardwareNetworkBackgroundRefreshSecondsDefaultsKey)
+        self.hardwareNetworkForegroundRefreshSeconds = networkSides.0
+        self.hardwareNetworkBackgroundRefreshSeconds = networkSides.1
+        let temperatureSides = seedCadencePair(
+            .temperature,
+            oldKey: Self.hardwareTemperatureRefreshSecondsDefaultsKey,
+            foregroundKey: Self.hardwareTemperatureForegroundRefreshSecondsDefaultsKey,
+            backgroundKey: Self.hardwareTemperatureBackgroundRefreshSecondsDefaultsKey)
+        self.hardwareTemperatureForegroundRefreshSeconds = temperatureSides.0
+        self.hardwareTemperatureBackgroundRefreshSeconds = temperatureSides.1
+        let fanSides = seedCadencePair(
+            .fan,
+            oldKey: Self.hardwareFanRefreshSecondsDefaultsKey,
+            foregroundKey: Self.hardwareFanForegroundRefreshSecondsDefaultsKey,
+            backgroundKey: Self.hardwareFanBackgroundRefreshSecondsDefaultsKey,
+            includeLegacyPanel: false)
+        self.hardwareFanForegroundRefreshSeconds = fanSides.0
+        self.hardwareFanBackgroundRefreshSeconds = fanSides.1
+        let diskSides = seedCadencePair(
+            .diskThroughput,
+            oldKey: Self.hardwareDiskRefreshSecondsDefaultsKey,
+            foregroundKey: Self.hardwareDiskForegroundRefreshSecondsDefaultsKey,
+            backgroundKey: Self.hardwareDiskBackgroundRefreshSecondsDefaultsKey)
+        self.hardwareDiskForegroundRefreshSeconds = diskSides.0
+        self.hardwareDiskBackgroundRefreshSeconds = diskSides.1
+        let diskCapacitySides = seedCadencePair(
+            .diskCapacity,
+            oldKey: Self.hardwareDiskCapacityRefreshSecondsDefaultsKey,
+            foregroundKey: Self.hardwareDiskCapacityForegroundRefreshSecondsDefaultsKey,
+            backgroundKey: Self.hardwareDiskCapacityBackgroundRefreshSecondsDefaultsKey,
+            includeLegacyPanel: false)
+        self.hardwareDiskCapacityForegroundRefreshSeconds = diskCapacitySides.0
+        self.hardwareDiskCapacityBackgroundRefreshSeconds = diskCapacitySides.1
+
         let storedHistoryWindow = defaults.object(forKey: Self.hardwareHistoryWindowMinutesDefaultsKey) as? Int
             ?? Self.defaultHardwareHistoryWindowMinutes
         self.hardwareHistoryWindowMinutes = Self.hardwareHistoryWindowOptions.contains(storedHistoryWindow)
@@ -3335,10 +4548,14 @@ final class SettingsStore: ObservableObject {
             defaults.array(forKey: Self.enabledHardwareRingSlotsDefaultsKey) as? [String])
         self.enabledHardwareSummaryMetrics = Self.sanitizedEnabledHardwareSummaryMetrics(
             defaults.array(forKey: Self.enabledHardwareSummaryMetricsDefaultsKey) as? [String])
-        self.memoryRingDisplayMode = RingValueDisplayMode(
+        self.memoryRingDisplayMode = MemoryRingDisplayMode(
             rawValue: defaults.string(forKey: Self.memoryRingDisplayModeDefaultsKey) ?? "") ?? .used
+        self.includesPurgeableInMemoryUsed =
+            defaults.object(forKey: Self.includesPurgeableInMemoryUsedDefaultsKey) as? Bool ?? false
         self.ssdRingDisplayMode = RingValueDisplayMode(
             rawValue: defaults.string(forKey: Self.ssdRingDisplayModeDefaultsKey) ?? "") ?? .used
+        self.hardwareSpeedUnitStyle = SpeedUnitStyle(
+            rawValue: defaults.string(forKey: Self.hardwareSpeedUnitStyleDefaultsKey) ?? "") ?? .standard
         self.hardwareRingSplitGapProgress =
             defaults.object(forKey: Self.hardwareRingSplitGapProgressDefaultsKey) as? Bool ?? false
         self.hardwareSSDIncludeExternalInPercent =
@@ -3354,6 +4571,10 @@ final class SettingsStore: ObservableObject {
         if !hardwareTemperatureMonitoringEnabled {
             normalizeIconMetricsForTemperatureAvailability()
         }
+        localIconPluginDirectories =
+            defaults.stringArray(forKey: Self.localIconPluginDirectoriesDefaultsKey) ?? []
+        bootstrapIconConfiguration()
+        bootstrapIconSlotBindings()
     }
 
     /// Legacy raw values of the removed `PopupVolumeScrollScope` picker, read
@@ -3494,6 +4715,14 @@ final class SettingsStore: ObservableObject {
         return min(
             autoLowPowerThresholdRange.upperBound,
             max(autoLowPowerThresholdRange.lowerBound, value)
+        ).rounded()
+    }
+
+    static func clampedLowPowerAutoDisableThreshold(_ value: Double) -> Double {
+        guard value.isFinite else { return defaultLowPowerAutoDisableThreshold }
+        return min(
+            lowPowerAutoDisableThresholdRange.upperBound,
+            max(lowPowerAutoDisableThresholdRange.lowerBound, value)
         ).rounded()
     }
 
@@ -3659,5 +4888,42 @@ final class SettingsStore: ObservableObject {
             return defaultEnabledPopupSections
         }
         return Set(rawValues.compactMap(PopupSection.init(rawValue:)))
+    }
+
+    /// Resolves the single ordered list and its enabled subset.
+    ///
+    /// - A stored order is the user's own arrangement; missing catalog actions
+    ///   from a newer build are appended, and the enabled subset is the stored
+    ///   enabled list filtered into that order.
+    /// - Without a stored order but with the v1 enabled list, that list becomes
+    ///   the head of the order so the user's earlier arrangement is kept, and
+    ///   the remaining catalog follows.
+    /// - With neither, start from the whole catalog in its default order and
+    ///   check the default enabled list (the two legacy keep-awake switches are
+    ///   applied to the checked subset only). `keepSystemAwake` stays in place
+    ///   in the list but unchecked.
+    static func resolvedQuickActionConfiguration(
+        storedOrder: [String]?,
+        storedEnabled: [String]?,
+        legacyShowsKeepScreenButton: Bool,
+        legacyShowsLidSleepButton: Bool
+    ) -> (order: [QuickActionID], enabled: [QuickActionID]) {
+        if let storedOrder {
+            let order = QuickActionConfiguration.normalizedOrder(storedOrder)
+            let enabled = Set(QuickActionConfiguration.sanitized(storedEnabled ?? []))
+            return (order, order.filter { enabled.contains($0) })
+        }
+        if let storedEnabled {
+            let enabled = QuickActionConfiguration.sanitized(storedEnabled)
+            let order = enabled
+                + QuickActionID.catalogOrder.filter { !enabled.contains($0) }
+            return (order, order.filter { enabled.contains($0) })
+        }
+        let order = QuickActionID.catalogOrder
+        let enabled = QuickActionConfiguration.initialList(
+            showsScreen: legacyShowsKeepScreenButton,
+            showsLid: legacyShowsLidSleepButton
+        )
+        return (order, order.filter { enabled.contains($0) })
     }
 }

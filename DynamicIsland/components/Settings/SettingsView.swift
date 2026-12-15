@@ -346,6 +346,8 @@ private enum SettingsSearchIndex {
         SettingsSearchEntry(tab: .appearance, title: "Notch appearance", keywords: ["light", "dark", "system", "theme", "浅色", "深色", "跟随系统", "淺色", "跟隨系統", "刘海", "瀏海"], highlightID: SettingsTab.appearance.highlightID(for: "Notch appearance")),
         SettingsSearchEntry(tab: .interaction, title: "Main screen style", keywords: ["dynamic island", "pill", "non-notch", "display style", "notch style"], highlightID: SettingsTab.interaction.highlightID(for: "Main screen style")),
         SettingsSearchEntry(tab: .appearance, title: "Show settings icon in the notch", keywords: ["settings button", "toolbar"], highlightID: SettingsTab.appearance.highlightID(for: "Show settings icon in the notch")),
+        SettingsSearchEntry(tab: .appearance, title: "Clean screen", keywords: ["cleaning", "black screen", "wipe", "display", "toolbar", "清洁屏幕"], highlightID: SettingsTab.appearance.highlightID(for: "Clean screen")),
+        SettingsSearchEntry(tab: .appearance, title: "Clean keyboard", keywords: ["cleaning", "lock keyboard", "wipe", "keys", "toolbar", "清洁键盘"], highlightID: SettingsTab.appearance.highlightID(for: "Clean keyboard")),
         SettingsSearchEntry(tab: .appearance, title: "Top tab spacing", keywords: ["tabs", "icons", "spacing", "刘海", "间距", "图标"], highlightID: SettingsTab.appearance.highlightID(for: "Top tab spacing")),
         SettingsSearchEntry(tab: .appearance, title: "Enable window shadow", keywords: ["shadow", "appearance"], highlightID: SettingsTab.appearance.highlightID(for: "Enable window shadow")),
         SettingsSearchEntry(tab: .appearance, title: "Scale corner radius with notch size", keywords: ["corner radius", "shape"], highlightID: SettingsTab.appearance.highlightID(for: "Scale corner radius with notch size")),
@@ -417,13 +419,20 @@ private enum SettingsSearchIndex {
         SettingsSearchEntry(tab: .stats, title: "Sensors", keywords: ["temperature", "power", "fans", "传感器"], highlightID: SettingsTab.stats.highlightID(for: "Sensors")),
         SettingsSearchEntry(tab: .stats, title: "Enable system stats monitoring", keywords: ["stats", "monitoring"], highlightID: SettingsTab.stats.highlightID(for: "Enable system stats monitoring")),
         SettingsSearchEntry(tab: .llmAgents, title: "Enable LLM Usage Monitor", keywords: ["llm", "usage", "ai", "monitor"], highlightID: SettingsTab.llmAgents.highlightID(for: "Enable LLM Usage Monitor")),
+        SettingsSearchEntry(tab: .llmAgents, title: "Show remaining quota instead of usage", keywords: ["llm", "usage", "ai", "quota", "remaining", "left"], highlightID: SettingsTab.llmAgents.highlightID(for: "Show remaining quota instead of usage")),
         SettingsSearchEntry(tab: .llmAgents, title: "Agent cards", keywords: ["codex", "cards", "reorder", "卡片", "排序"], highlightID: SettingsTab.llmAgents.highlightID(for: "Agent cards")),
         SettingsSearchEntry(tab: .llmAgents, title: "While agents work", keywords: ["codex", "live", "elapsed", "智能体", "工作"], highlightID: SettingsTab.llmAgents.highlightID(for: "While agents work")),
         SettingsSearchEntry(tab: .llmAgents, title: "Claude Provider", keywords: ["llm", "claude", "provider", "toggle"], highlightID: SettingsTab.llmAgents.highlightID(for: "Claude Provider")),
         SettingsSearchEntry(tab: .llmAgents, title: "Codex Provider", keywords: ["llm", "codex", "provider", "toggle"], highlightID: SettingsTab.llmAgents.highlightID(for: "Codex Provider")),
+        SettingsSearchEntry(tab: .llmAgents, title: "Copilot Provider", keywords: ["llm", "github", "copilot", "quota"], highlightID: SettingsTab.llmAgents.highlightID(for: "Copilot Provider")),
         SettingsSearchEntry(tab: .llmAgents, title: "Cursor Provider", keywords: ["llm", "cursor", "provider", "toggle"], highlightID: SettingsTab.llmAgents.highlightID(for: "Cursor Provider")),
         SettingsSearchEntry(tab: .llmAgents, title: "Antigravity Provider", keywords: ["llm", "antigravity", "provider", "toggle"], highlightID: SettingsTab.llmAgents.highlightID(for: "Antigravity Provider")),
         SettingsSearchEntry(tab: .llmAgents, title: "New API Provider", keywords: ["llm", "new api", "newapi", "provider", "toggle"], highlightID: SettingsTab.llmAgents.highlightID(for: "New API Provider")),
+        SettingsSearchEntry(tab: .llmAgents, title: "OpenRouter Provider", keywords: ["llm", "openrouter", "provider", "toggle"], highlightID: SettingsTab.llmAgents.highlightID(for: "OpenRouter Provider")),
+        SettingsSearchEntry(tab: .llmAgents, title: "OpenRouter API Key", keywords: ["llm", "openrouter", "api", "key", "token"], highlightID: SettingsTab.llmAgents.highlightID(for: "OpenRouter API Key")),
+        SettingsSearchEntry(tab: .llmAgents, title: "OpenRouter Per-model Analytics", keywords: ["llm", "openrouter", "management", "key", "analytics"], highlightID: SettingsTab.llmAgents.highlightID(for: "OpenRouter Per-model Analytics")),
+        SettingsSearchEntry(tab: .llmAgents, title: "DeepSeek Provider", keywords: ["llm", "deepseek", "balance", "provider", "toggle"], highlightID: SettingsTab.llmAgents.highlightID(for: "DeepSeek Provider")),
+        SettingsSearchEntry(tab: .llmAgents, title: "DeepSeek API Key", keywords: ["llm", "deepseek", "api", "key", "token"], highlightID: SettingsTab.llmAgents.highlightID(for: "DeepSeek API Key")),
         SettingsSearchEntry(tab: .llmAgents, title: "New API Accounts", keywords: ["llm", "new api", "newapi", "accounts", "key", "token"], highlightID: SettingsTab.llmAgents.highlightID(for: "New API Accounts")),
         SettingsSearchEntry(tab: .stats, title: "Stop monitoring after closing the notch", keywords: ["stats", "auto stop"], highlightID: SettingsTab.stats.highlightID(for: "Stop monitoring after closing the notch")),
         SettingsSearchEntry(tab: .stats, title: "CPU Usage", keywords: ["cpu", "graph"], highlightID: SettingsTab.stats.highlightID(for: "CPU Usage")),
@@ -3346,6 +3355,165 @@ private func customizationHeader(_ title: LocalizedStringKey, expanded: Binding<
     .accessibilityValue(expanded.wrappedValue ? Text("Expanded") : Text("Collapsed"))
 }
 
+enum LyricsTimingOffset {
+    static let range: ClosedRange<Double> = -60...60
+    static let step: Double = 0.1
+
+    static func clamp(_ value: Double) -> Double {
+        guard value.isFinite else { return 0 }
+        let clamped = min(max(value, range.lowerBound), range.upperBound)
+        let rounded = (clamped * 10).rounded() / 10
+        return rounded == 0 ? 0 : rounded
+    }
+
+    static func format(_ value: Double) -> String {
+        let normalized = clamp(value)
+        let magnitude = String(format: "%.1f", abs(normalized))
+        return normalized < 0 ? "-\(magnitude)" : "+\(magnitude)"
+    }
+
+    static func parse(_ raw: String) -> Double? {
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasSuffix("s") || trimmed.hasSuffix("S") || trimmed.hasSuffix("秒") {
+            trimmed.removeLast()
+            trimmed = trimmed.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        trimmed = trimmed
+            .replacingOccurrences(of: "−", with: "-")
+            .replacingOccurrences(of: "－", with: "-")
+            .replacingOccurrences(of: "＋", with: "+")
+            .replacingOccurrences(of: "。", with: ".")
+            .replacingOccurrences(of: "．", with: ".")
+            .replacingOccurrences(of: ",", with: ".")
+        if let first = trimmed.first, first == "+" || first == "-" {
+            let rest = trimmed.dropFirst().trimmingCharacters(in: .whitespaces)
+            trimmed = String(first) + rest
+        }
+        let allowed = CharacterSet(charactersIn: "0123456789.+-")
+        guard trimmed.unicodeScalars.allSatisfy({ allowed.contains($0) }),
+              let parsed = Double(trimmed),
+              parsed.isFinite else {
+            return nil
+        }
+        return clamp(parsed)
+    }
+}
+
+private struct LyricsTimingOffsetControl: View {
+    @Binding var offset: Double
+    @State private var text: String
+    @FocusState private var isFocused: Bool
+
+    init(offset: Binding<Double>) {
+        self._offset = offset
+        self._text = State(initialValue: LyricsTimingOffset.format(offset.wrappedValue))
+    }
+
+    private var clampedOffset: Double {
+        LyricsTimingOffset.clamp(offset)
+    }
+
+    private var effectiveOffset: Double {
+        if isFocused, let parsed = LyricsTimingOffset.parse(text) {
+            return parsed
+        }
+        return clampedOffset
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Label("Lyrics timing adjustment", systemImage: "slider.horizontal.3")
+            Spacer()
+            Button("Reset to Default") {
+                resetToDefault()
+            }
+            .disabled(clampedOffset == 0)
+
+            HStack(spacing: 4) {
+                TextField("0.0", text: $text)
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .monospacedDigit()
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 72)
+                    .focused($isFocused)
+                    .onSubmit {
+                        commitInput()
+                        isFocused = false
+                    }
+                    .onExitCommand {
+                        text = LyricsTimingOffset.format(offset)
+                        isFocused = false
+                    }
+                    .accessibilityLabel("Lyrics timing adjustment")
+                    .accessibilityValue(LyricsTimingOffset.format(offset))
+
+                Stepper(
+                    "Lyrics timing adjustment",
+                    onIncrement: effectiveOffset >= LyricsTimingOffset.range.upperBound ? nil : {
+                        adjust(by: LyricsTimingOffset.step)
+                    },
+                    onDecrement: effectiveOffset <= LyricsTimingOffset.range.lowerBound ? nil : {
+                        adjust(by: -LyricsTimingOffset.step)
+                    }
+                )
+                .labelsHidden()
+                .fixedSize()
+                .accessibilityValue(LyricsTimingOffset.format(offset))
+            }
+        }
+        .onAppear {
+            let clamped = LyricsTimingOffset.clamp(offset)
+            if clamped != offset {
+                offset = clamped
+            }
+            text = LyricsTimingOffset.format(clamped)
+        }
+        .onChange(of: isFocused) { _, focused in
+            if !focused {
+                commitInput()
+            }
+        }
+        .onChange(of: offset) { _, newValue in
+            let clamped = LyricsTimingOffset.clamp(newValue)
+            if clamped != newValue {
+                offset = clamped
+            }
+            if !isFocused {
+                text = LyricsTimingOffset.format(clamped)
+            }
+        }
+        .onDisappear {
+            if isFocused {
+                commitInput()
+            }
+        }
+    }
+
+    private func adjust(by delta: Double) {
+        let next = LyricsTimingOffset.clamp(effectiveOffset + delta)
+        offset = next
+        text = LyricsTimingOffset.format(next)
+        isFocused = false
+    }
+
+    private func commitInput() {
+        if let parsed = LyricsTimingOffset.parse(text) {
+            offset = parsed
+            text = LyricsTimingOffset.format(parsed)
+        } else {
+            text = LyricsTimingOffset.format(offset)
+        }
+    }
+
+    private func resetToDefault() {
+        offset = 0
+        text = LyricsTimingOffset.format(0)
+        isFocused = false
+    }
+}
+
 struct Media: View {
     @Default(.useMusicVisualizer) var useMusicVisualizer
     @Default(.customVisualizers) var customVisualizers
@@ -3379,6 +3547,8 @@ struct Media: View {
     @Default(.autoHideInactiveNotchMediaPlayer) private var autoHideInactiveNotchMediaPlayer
     @Default(.enableLyrics) private var enableLyrics
     @Default(.pinLyricsWhenClosed) private var pinLyricsWhenClosed
+    @Default(.lyricsCacheLimitMB) private var lyricsCacheLimitMB
+    @State private var lyricsCacheUsage: Int64?
     @Default(.pinnedLyricFontSize) private var pinnedLyricFontSize
     @Default(.pinnedLyricContext) private var pinnedLyricContext
     @Default(.lyricHighlightStyle) private var lyricHighlightStyle
@@ -3681,23 +3851,73 @@ struct Media: View {
                     .settingsHighlight(id: highlightID("Lyric highlight"))
 
                     VStack(alignment: .leading, spacing: 6) {
-                        HStack(alignment: .center) {
-                            Label("Lyrics timing adjustment", systemImage: "slider.horizontal.3")
-                            Spacer()
-                            Text(lyricsTimingOffset, format: .number.precision(.fractionLength(1)).sign(strategy: .always()))
-                                .monospacedDigit()
-                            Button("Reset to Default") { lyricsTimingOffset = 0 }
-                                .disabled(lyricsTimingOffset == 0)
-                            Stepper("Lyrics timing adjustment", value: $lyricsTimingOffset, in: -10...10, step: 0.1)
-                                .labelsHidden()
-                                .fixedSize()
-                                .accessibilityValue(lyricsTimingOffset.formatted(.number.precision(.fractionLength(1))))
-                        }
+                        LyricsTimingOffsetControl(offset: $lyricsTimingOffset)
                         Text("Seconds: + advances lyrics, − delays them. Applies to all songs.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                     .settingsHighlight(id: highlightID("Lyrics timing adjustment"))
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Defaults.Toggle(key: .preferWordTimedLyrics) {
+                            Text("Word-by-word timing")
+                        }
+
+                        Text("When primary sources only time each line, also asks NetEase Cloud Music for lyrics timed word by word, so the Sweep highlight follows the singing. While this is on, the title and artist of those tracks are sent to NetEase.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .settingsHighlight(id: highlightID("Word-by-word timing"))
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Stepper(value: $lyricsCacheLimitMB, in: 0...2_000, step: 10) {
+                            HStack {
+                                Text("Lyrics cache")
+                                Spacer()
+                                Text(lyricsCacheLimitMB == 0 ? String(localized: "Off") : "\(lyricsCacheLimitMB) MB")
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                            }
+                        }
+
+                        HStack {
+                            Text(lyricsCacheUsage.map {
+                                String(localized: "In use: \(ByteCountFormatter.string(fromByteCount: $0, countStyle: .file))")
+                            } ?? " ")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Clear") {
+                                Task {
+                                    await LyricsDiskCache.shared.removeAll()
+                                    lyricsCacheUsage = await LyricsDiskCache.shared.size()
+                                }
+                            }
+                            .disabled((lyricsCacheUsage ?? 0) == 0)
+                        }
+                        .task(id: lyricsCacheLimitMB) {
+                            try? await Task.sleep(for: .milliseconds(300))
+                            lyricsCacheUsage = await LyricsDiskCache.shared.size()
+                        }
+                        .onReceive(
+                            NotificationCenter.default
+                                .publisher(for: LyricsDiskCache.didChangeNotification)
+                                .receive(on: RunLoop.main)
+                        ) { _ in
+                            Task {
+                                lyricsCacheUsage = await LyricsDiskCache.shared.size()
+                            }
+                        }
+
+                        Text("Keeps the lyrics of tracks already played on this Mac, so they show at once the next time, after a relaunch too, without being looked up again. When the cache is full, the lyrics used longest ago make room. Set to Off to keep none.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .settingsHighlight(id: highlightID("Lyrics cache"))
                 }
                 .disabled(!(enableLyrics && !enableMinimalisticUI && showStandardMediaControls))
 
@@ -5107,6 +5327,17 @@ struct Appearance: View {
             Section {
                 Defaults.Toggle(key: .settingsIconInNotch) { Text("Show settings icon in the notch") }
                     .settingsHighlight(id: highlightID("Show settings icon in the notch"))
+                Defaults.Toggle(key: .showScreenCleaningIcon) {
+                    Label("Show Clean Screen icon in the notch", systemImage: "sparkles.tv.fill")
+                }
+                .settingsHighlight(id: highlightID("Clean screen"))
+                Defaults.Toggle(key: .showKeyboardCleaningIcon) {
+                    Label("Show Clean Keyboard icon in the notch", systemImage: "keyboard.badge.eye")
+                }
+                .settingsHighlight(id: highlightID("Clean keyboard"))
+                Text("Clean keyboard blocks key presses while wiping and needs Accessibility permission. Click anywhere to finish; it also exits automatically after two minutes.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 appearanceSlider(
                     "Top tab spacing", value: $headerTabSpacing, range: 4...32, step: 1,
                     expanded: true, reset: { Defaults.reset(.headerTabSpacing) }
@@ -5359,7 +5590,10 @@ struct SettingsSegmentedControl<Item: Hashable>: View {
 
         Button {
             guard selection != item else { return }
-            withAnimation(selectionAnimation) { selection = item }
+            // Not `withAnimation`: on macOS 15 an animated Form row update
+            // loops AppKit's constraint pass until it throws (#951). The slide
+            // comes from `.animation(_:value:)` above.
+            selection = item
         } label: {
             Text(label(item))
                 .font(.system(size: 11.5, weight: .medium))
@@ -5476,7 +5710,10 @@ struct SettingsPageTabBar<Item: Hashable>: View {
 
         Button {
             guard selection != item else { return }
-            withAnimation(selectionAnimation) { selection = item }
+            // Not `withAnimation`: on macOS 15 an animated Form row update
+            // loops AppKit's constraint pass until it throws (#951). The slide
+            // comes from `.animation(_:value:)` above.
+            selection = item
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: icon(item))
@@ -8235,7 +8472,16 @@ struct StatsSettings: View {
 struct LLMAgentsSettings: View {
     @Default(.enableLLMUsageFeature) var enableLLMUsageFeature
     @Default(.enableNewAPIProvider) var enableNewAPIProvider
+    @Default(.enableOpenRouterProvider) var enableOpenRouterProvider
+    @Default(.openRouterUsageAnalytics) var openRouterUsageAnalytics
+    @Default(.enableDeepSeekProvider) var enableDeepSeekProvider
     @State private var newAPIAccounts = Defaults[.newAPIAccounts]
+    @State private var openRouterAPIKey = ""
+    @State private var hasOpenRouterKey = false
+    @State private var openRouterErrorMessage: String?
+    @State private var deepSeekAPIKey = ""
+    @State private var hasDeepSeekKey = false
+    @State private var deepSeekErrorMessage: String?
     @State private var isNewAPIEditorPresented = false
     @State private var editingNewAPIAccount: NewAPIAccount?
     @State private var accountPendingDeletion: NewAPIAccount?
@@ -8245,6 +8491,64 @@ struct LLMAgentsSettings: View {
         SettingsTab.llmAgents.highlightID(for: title)
     }
 
+    private func saveOpenRouterKey() {
+        let trimmed = openRouterAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            openRouterErrorMessage = String(localized: "Enter an OpenRouter API key.")
+            return
+        }
+        do {
+            try OpenRouterKeychain.save(trimmed)
+            openRouterAPIKey = ""
+            hasOpenRouterKey = true
+            openRouterErrorMessage = nil
+            LLMUsageManager.shared.refreshAll(force: true)
+        } catch {
+            openRouterErrorMessage = error.localizedDescription
+        }
+    }
+
+    private func deleteOpenRouterKey() {
+        do {
+            try OpenRouterKeychain.delete()
+            openRouterAPIKey = ""
+            hasOpenRouterKey = false
+            openRouterErrorMessage = nil
+            LLMUsageManager.shared.refreshAll(force: true)
+        } catch {
+            openRouterErrorMessage = error.localizedDescription
+        }
+    }
+
+    private func saveDeepSeekKey() {
+        let trimmed = deepSeekAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            deepSeekErrorMessage = String(localized: "Enter a DeepSeek API key.")
+            return
+        }
+        do {
+            try DeepSeekKeychain.save(trimmed)
+            deepSeekAPIKey = ""
+            hasDeepSeekKey = true
+            deepSeekErrorMessage = nil
+            LLMUsageManager.shared.refreshAll(force: true)
+        } catch {
+            deepSeekErrorMessage = error.localizedDescription
+        }
+    }
+
+    private func deleteDeepSeekKey() {
+        do {
+            try DeepSeekKeychain.delete()
+            deepSeekAPIKey = ""
+            hasDeepSeekKey = false
+            deepSeekErrorMessage = nil
+            LLMUsageManager.shared.refreshAll(force: true)
+        } catch {
+            deepSeekErrorMessage = error.localizedDescription
+        }
+    }
+
     var body: some View {
         Form {
             Section {
@@ -8252,6 +8556,13 @@ struct LLMAgentsSettings: View {
                     Label("Enable LLM Usage Monitor", systemImage: "display")
                 }
                 .settingsHighlight(id: highlightID("Enable LLM Usage Monitor"))
+
+                if enableLLMUsageFeature {
+                    Defaults.Toggle(key: .enableUsageRemainingDisplay) {
+                        Label("Show remaining quota instead of usage", systemImage: "gauge.with.dots.needle.33percent")
+                    }
+                    .settingsHighlight(id: highlightID("Show remaining quota instead of usage"))
+                }
             } header: {
                 Text("General")
             } footer: {
@@ -8291,6 +8602,25 @@ struct LLMAgentsSettings: View {
                     .onChange(of: enableNewAPIProvider) { _, _ in
                         LLMUsageManager.shared.refreshAll(force: true)
                     }
+
+                    CopilotUsageSettings()
+                        .settingsHighlight(id: highlightID("Copilot Provider"))
+
+                    Defaults.Toggle(key: .enableOpenRouterProvider) {
+                        Label("Enable OpenRouter", systemImage: "power")
+                    }
+                    .settingsHighlight(id: highlightID("OpenRouter Provider"))
+                    .onChange(of: enableOpenRouterProvider) { _, _ in
+                        LLMUsageManager.shared.refreshAll(force: true)
+                    }
+
+                    Defaults.Toggle(key: .enableDeepSeekProvider) {
+                        Label("Enable DeepSeek", systemImage: "power")
+                    }
+                    .settingsHighlight(id: highlightID("DeepSeek Provider"))
+                    .onChange(of: enableDeepSeekProvider) { _, _ in
+                        LLMUsageManager.shared.refreshAll(force: true)
+                    }
                 } header: {
                     Text("LLM Providers")
                 } footer: {
@@ -8298,6 +8628,82 @@ struct LLMAgentsSettings: View {
                         .multilineTextAlignment(.trailing)
                         .foregroundStyle(.secondary)
                     .font(.caption)
+                }
+
+                if enableOpenRouterProvider {
+                    Section {
+                        SecureField(hasOpenRouterKey ? "Replace saved API key" : "API key", text: $openRouterAPIKey)
+                            .textContentType(.password)
+                            .settingsHighlight(id: highlightID("OpenRouter API Key"))
+
+                        HStack {
+                            Button("Save OpenRouter Key") {
+                                saveOpenRouterKey()
+                            }
+                            .buttonStyle(.borderedProminent)
+
+                            Button("Remove Key", role: .destructive) {
+                                deleteOpenRouterKey()
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(!hasOpenRouterKey)
+                        }
+
+                        Defaults.Toggle(key: .openRouterUsageAnalytics) {
+                            Label("Fetch per-model analytics (management key)", systemImage: "chart.bar")
+                        }
+                        .settingsHighlight(id: highlightID("OpenRouter Per-model Analytics"))
+                        .onChange(of: openRouterUsageAnalytics) { _, _ in
+                            LLMUsageManager.shared.refreshAll(force: true)
+                        }
+
+                        if let openRouterErrorMessage {
+                            Text(openRouterErrorMessage)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
+                    } header: {
+                        Text("OpenRouter")
+                    } footer: {
+                        Text("A regular OpenRouter API key shows today/week spend and your key limit. Turn on per-model analytics when using a management key. Keys are stored in the macOS Keychain.")
+                            .multilineTextAlignment(.trailing)
+                            .foregroundStyle(.secondary)
+                            .font(.caption)
+                    }
+                }
+
+                if enableDeepSeekProvider {
+                    Section {
+                        SecureField(hasDeepSeekKey ? "Replace saved API key" : "API key", text: $deepSeekAPIKey)
+                            .textContentType(.password)
+                            .settingsHighlight(id: highlightID("DeepSeek API Key"))
+
+                        HStack {
+                            Button("Save DeepSeek Key") {
+                                saveDeepSeekKey()
+                            }
+                            .buttonStyle(.borderedProminent)
+
+                            Button("Remove Key", role: .destructive) {
+                                deleteDeepSeekKey()
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(!hasDeepSeekKey)
+                        }
+
+                        if let deepSeekErrorMessage {
+                            Text(deepSeekErrorMessage)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
+                    } header: {
+                        Text("DeepSeek")
+                    } footer: {
+                        Text("Shows your prepaid DeepSeek balance and warns when it is too low for API calls. The key is stored in the macOS Keychain.")
+                            .multilineTextAlignment(.trailing)
+                            .foregroundStyle(.secondary)
+                            .font(.caption)
+                    }
                 }
 
                 Section {
@@ -8361,6 +8767,8 @@ struct LLMAgentsSettings: View {
         .navigationTitle("LLM Agents")
         .onAppear {
             newAPIAccounts = Defaults[.newAPIAccounts]
+            hasOpenRouterKey = OpenRouterKeychain.hasKey()
+            hasDeepSeekKey = DeepSeekKeychain.hasKey()
         }
         .sheet(isPresented: $isNewAPIEditorPresented) {
             NewAPIAccountEditor(account: editingNewAPIAccount) { account, apiKey in

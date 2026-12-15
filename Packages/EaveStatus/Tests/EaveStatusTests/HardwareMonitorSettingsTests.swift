@@ -4,7 +4,7 @@ import XCTest
 @MainActor
 final class HardwareMonitorSettingsTests: XCTestCase {
     private func makeSuite() -> (UserDefaults, String) {
-        let name = "EaveStatusTests.HardwareMonitorSettings.\(UUID().uuidString)"
+        let name = "StatusTrioCoreTests.HardwareMonitorSettings.\(UUID().uuidString)"
         return (UserDefaults(suiteName: name)!, name)
     }
 
@@ -169,5 +169,36 @@ final class HardwareMonitorSettingsTests: XCTestCase {
         store.hardwareTemperatureMonitoringEnabled = true
         XCTAssertEqual(store.hardwareRingConfiguration.secondaryMetric, .gpuUsage,
                        "re-enabling temperature must not restore the old temperature selection")
+    }
+
+    func testSpeedUnitStyleDefaultsPersistsAndFallsBackOnUnknownValue() {
+        let (defaults, name) = makeSuite()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let store = SettingsStore(defaults: defaults)
+        XCTAssertEqual(store.hardwareSpeedUnitStyle, .standard)
+        store.hardwareSpeedUnitStyle = .minimal
+        let reopened = SettingsStore(defaults: defaults)
+        XCTAssertEqual(reopened.hardwareSpeedUnitStyle, .minimal)
+
+        defaults.set("future-style", forKey: SettingsStore.hardwareSpeedUnitStyleDefaultsKey)
+        let fallback = SettingsStore(defaults: defaults)
+        XCTAssertEqual(fallback.hardwareSpeedUnitStyle, .standard)
+    }
+
+    func testTemperatureUnitStyleDefaultsPersistsAndDecodesOldPayload() throws {
+        let (defaults, name) = makeSuite()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let store = SettingsStore(defaults: defaults)
+        XCTAssertEqual(store.hardwareRingConfiguration.temperatureUnitStyle, .compact)
+        store.hardwareRingConfiguration.temperatureUnitStyle = .full
+        let reopened = SettingsStore(defaults: defaults)
+        XCTAssertEqual(reopened.hardwareRingConfiguration.temperatureUnitStyle, .full)
+
+        // A configuration saved before the field existed must keep compact.
+        let legacy = try JSONDecoder().decode(
+            HardwareRingConfiguration.self,
+            from: Data("{\"layout\":\"single\",\"primaryMetric\":\"cpuUsage\"}".utf8)
+        )
+        XCTAssertEqual(legacy.temperatureUnitStyle, .compact)
     }
 }

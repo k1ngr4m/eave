@@ -761,7 +761,7 @@ final class BluetoothDeviceRowLayoutTests: XCTestCase {
         isConfirmingDisconnect: Bool = false,
         fixtureName: String? = nil
     ) async throws -> RenderedRow {
-        let suite = "EaveStatusTests.BluetoothDeviceRow.\(UUID().uuidString)"
+        let suite = "StatusTrioCoreTests.BluetoothDeviceRow.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removeTestSuite(named: suite) }
         let localization = Localization(defaults: defaults, preferredLanguages: ["en"])

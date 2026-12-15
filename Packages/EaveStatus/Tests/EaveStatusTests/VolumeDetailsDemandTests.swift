@@ -222,7 +222,7 @@ final class VolumeDetailsDemandTests: XCTestCase {
     }
 
     private func makeSuite() -> (defaults: UserDefaults, name: String) {
-        let name = "EaveStatusTests.VolumeDetailsDemand.\(UUID().uuidString)"
+        let name = "StatusTrioCoreTests.VolumeDetailsDemand.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: name) else {
             fatalError("could not create isolated user defaults suite")
         }

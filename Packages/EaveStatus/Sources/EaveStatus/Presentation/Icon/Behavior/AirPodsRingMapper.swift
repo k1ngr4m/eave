@@ -1,20 +1,13 @@
 import Foundation
 
-// Adapted from upstream Status Trio (Apache-2.0) for the Eave port (2026-11-26).
-
-/// How the AirPods ring draws: one arc, or one per earbud.
 enum AirPodsRingBehavior: String, Codable, CaseIterable, Sendable {
     case single
     case dual
 }
 
-/// Pure mapping from the selected AirPods' battery reading to the ring.
-///
-/// Returns `nil` when there is nothing to draw, so the caller can fall back to
-/// the Mac battery ring or the hardware ring.
 enum AirPodsRingMapper {
     static func resolve(
-        snapshot: AirPodsBatteryIconSnapshot?,
+        snapshot: AirPodsBatteryIconSnapshot,
         behavior: AirPodsRingBehavior,
         now: Date = .now,
         isHeld: Bool = false,
@@ -24,10 +17,8 @@ enum AirPodsRingMapper {
         rightColor: IconColorRole = .primary,
         singleColor: IconColorRole = .primary
     ) -> OuterRingState? {
-        guard let snapshot, isHeld || isFresh(snapshot, at: now),
-              hasRenderableBattery(snapshot) else { return nil }
+        guard isHeld || isFresh(snapshot, at: now), hasRenderableBattery(snapshot) else { return nil }
 
-        // Both ears known: one arc each, in their own colours.
         if behavior == .dual, let left = valid(snapshot.left), let right = valid(snapshot.right) {
             return OuterRingState(
                 segments: [
@@ -35,12 +26,11 @@ enum AirPodsRingMapper {
                     RingSegmentState(progress: Double(right) / 100, color: rightColor, position: .right)
                 ],
                 gap: .closed,
-                accessory: topAccessory(showsTopSymbol, scale: topSymbolScale),
-                layout: .leftRight
+                layout: .leftRight,
+                accessory: topAccessory(showsTopSymbol, scale: topSymbolScale)
             )
         }
 
-        // One ear known: both arcs show it, so the ring keeps its two-arc shape.
         let validLeft = valid(snapshot.left)
         let validRight = valid(snapshot.right)
         if behavior == .dual,
@@ -53,14 +43,12 @@ enum AirPodsRingMapper {
                     RingSegmentState(progress: progress, color: rightColor, position: .right)
                 ],
                 gap: .closed,
-                accessory: topAccessory(showsTopSymbol, scale: topSymbolScale),
                 layout: .leftRight,
-                isPartial: true
+                isPartial: true,
+                accessory: topAccessory(showsTopSymbol, scale: topSymbolScale)
             )
         }
 
-        // Only an overall level: one arc. It takes the main value first, then
-        // the mean of both ears, then whichever ear is known.
         let value: Double?
         if let main = valid(snapshot.main) {
             value = Double(main)
@@ -76,7 +64,8 @@ enum AirPodsRingMapper {
         guard let value else { return nil }
         return OuterRingState(
             segments: [RingSegmentState(progress: value / 100, color: singleColor)],
-            gap: .closed
+            gap: .closed,
+            isPartial: behavior == .dual && ((valid(snapshot.left) == nil) != (valid(snapshot.right) == nil))
         )
     }
 

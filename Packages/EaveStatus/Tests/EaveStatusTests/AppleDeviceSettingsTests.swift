@@ -20,6 +20,28 @@ import Testing
         #expect(AppleDeviceID.trustedWatch(parentID: "a", id: "w") != .trustedWatch(parentID: "b", id: "w"))
     }
 
+    @Test func appleRefreshIntervalValueIsVisibleBesideTheHiddenStepperLabel() throws {
+        let sourceURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/StatusTrioCore/UI/Settings/BluetoothSectionView.swift")
+        let source = try String(contentsOf: sourceURL, encoding: .utf8)
+        let intervalRowStart = try #require(source.range(of: "title: localization.string(.settingsAppleBackgroundRefreshInterval)"))
+        let intervalRowEnd = try #require(source[intervalRowStart.upperBound...].range(of: "\n                    }\n                }"))
+        let intervalRow = source[intervalRowStart.lowerBound..<intervalRowEnd.upperBound]
+        let stepperStart = try #require(intervalRow.range(of: "Stepper("))
+        let hiddenLabel = try #require(intervalRow.range(of: ".labelsHidden()"))
+        let hiddenStepper = intervalRow[stepperStart.lowerBound..<hiddenLabel.upperBound]
+
+        #expect(intervalRow.range(of: "Text(localization.format(")?.lowerBound ?? intervalRow.endIndex < stepperStart.lowerBound)
+        #expect(hiddenStepper.range(of: ".settingsAppleBackgroundRefreshIntervalValue") == nil)
+        #expect(intervalRow.contains(".monospacedDigit()"))
+        #expect(intervalRow.contains(".accessibilityLabel(localization.string(.settingsAppleBackgroundRefreshInterval))"))
+        #expect(intervalRow.contains(".accessibilityValue(localization.format("))
+        #expect(intervalRow.contains(".settingsAppleBackgroundRefreshIntervalValue"))
+    }
+
     @Test(arguments: [
         (false, false, false),
         (false, true, true),

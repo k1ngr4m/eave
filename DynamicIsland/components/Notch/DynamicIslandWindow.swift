@@ -60,12 +60,29 @@ class DynamicIslandWindow: NSPanel {
         ScreenCaptureVisibilityManager.shared.register(self, scope: .entireInterface)
     }
     
+    /// The notch's view model, so closing it can tell whether this window holds the keyboard.
+    weak var notchViewModel: DynamicIslandViewModel?
+
+    /// Only tabs that take keyboard input make the notch key (#386). Becoming key takes
+    /// the keyboard from the frontmost app, and in a full-screen Space that left the
+    /// app's title bar and the menu bar showing after the notch closed.
     override var canBecomeKey: Bool {
-        true
+        notchTabTakesKeyboardInput(DynamicIslandViewCoordinator.shared.currentView)
     }
     
     override var canBecomeMain: Bool {
         true
     }
 
+}
+
+/// Whether a notch tab needs the keyboard: text fields, the terminal, developer tools,
+/// the shelf's Delete and ⌘A, and the timer's rename field.
+func notchTabTakesKeyboardInput(_ view: NotchViews) -> Bool {
+    switch view {
+    case .terminal, .notes, .shelf, .timer, .developerTools:
+        return true
+    case .home, .media, .calendar, .stats, .llmUsage, .stocks:
+        return false
+    }
 }

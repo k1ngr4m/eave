@@ -10,7 +10,7 @@ final class MenuBarHelpPolicyTests: XCTestCase {
             policy.stepKeys,
             [
                 .guideMenuBarHelpMenuBarSettingsStep,
-                .guideMenuBarHelpFindEaveStep,
+                .guideMenuBarHelpFindStatusTrioStep,
                 .guideMenuBarHelpMoveStep
             ]
         )
@@ -51,7 +51,7 @@ final class MenuBarHelpPolicyTests: XCTestCase {
                 policy.stepKeys,
                 [
                     .guideMenuBarHelpControlCenterStep,
-                    .guideMenuBarHelpFindEaveStep,
+                    .guideMenuBarHelpFindStatusTrioStep,
                     .guideMenuBarHelpMoveStep
                 ]
             )

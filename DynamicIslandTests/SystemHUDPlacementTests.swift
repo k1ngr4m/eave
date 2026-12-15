@@ -61,3 +61,30 @@ final class SystemHUDPlacementTests: XCTestCase {
         }
     }
 }
+
+/// OSDUIHelper is frozen only when this app has a HUD to show instead (#908).
+final class NativeHUDSuppressionTests: XCTestCase {
+    func testLeavesTheNativeHUDAloneWhenNoChannelIsHandled() {
+        XCTAssertFalse(SystemHUDManager.shouldSuppressNativeHUD(
+            volume: false, brightness: false, backlight: false, thirdPartyDDCActive: false
+        ))
+    }
+
+    func testSuppressesWhenAnyChannelIsHandled() {
+        XCTAssertTrue(SystemHUDManager.shouldSuppressNativeHUD(
+            volume: true, brightness: false, backlight: false, thirdPartyDDCActive: false
+        ))
+        XCTAssertTrue(SystemHUDManager.shouldSuppressNativeHUD(
+            volume: false, brightness: true, backlight: false, thirdPartyDDCActive: false
+        ))
+        XCTAssertTrue(SystemHUDManager.shouldSuppressNativeHUD(
+            volume: false, brightness: false, backlight: true, thirdPartyDDCActive: false
+        ))
+    }
+
+    func testSuppressesForARunningDDCApp() {
+        XCTAssertTrue(SystemHUDManager.shouldSuppressNativeHUD(
+            volume: false, brightness: false, backlight: false, thirdPartyDDCActive: true
+        ))
+    }
+}

@@ -28,12 +28,15 @@ private let perAppVolumeLog = OSLog(subsystem: "com.eave.app", category: "PerApp
 
 /// One app that CoreAudio knows how to play audio for.
 struct AudioApp: Identifiable, Equatable {
+    static let otherSystemAudioBundleID = "com.eave.audio.other-system"
+
     let bundleIdentifier: String
     let name: String
     let isPlaying: Bool
     let processObjectIDs: [AudioObjectID]
 
     var id: String { bundleIdentifier }
+    var isOtherSystemAudio: Bool { bundleIdentifier == Self.otherSystemAudioBundleID }
 }
 
 /// Independent volume and mute for each app that is playing audio.
@@ -61,6 +64,10 @@ final class PerAppVolumeManager: ObservableObject {
     @Published private(set) var resetRevision = 0
 
     private var taps: [String: AppVolumeTap] = [:]
+    /// Apps whose slider crossed 100% while already tapped and playing. Keeping
+    /// their tap alive avoids an audible dropout while dragging through 100%;
+    /// explicit reset or stopping playback returns them to direct output.
+    private var retainedNeutralTaps: Set<String> = []
     private var processListListener: AudioObjectPropertyListenerBlock?
     private var defaultDeviceListener: AudioObjectPropertyListenerBlock?
     private var pollTimer: Timer?
@@ -94,10 +101,14 @@ final class PerAppVolumeManager: ObservableObject {
         let clamped = Self.clampedVolume(volume)
         var levels = Defaults[.perAppVolumeLevels]
 
-        if clamped == 1.0 {
+        if Self.isUnityVolume(clamped) {
             levels.removeValue(forKey: bundleIdentifier)
+            if let existing = taps[bundleIdentifier], existing.hasHeardAudio {
+                retainedNeutralTaps.insert(bundleIdentifier)
+            }
         } else {
             levels[bundleIdentifier] = clamped
+            retainedNeutralTaps.remove(bundleIdentifier)
         }
         Defaults[.perAppVolumeLevels] = levels
 
@@ -123,6 +134,7 @@ final class PerAppVolumeManager: ObservableObject {
 
     /// Returns an app to the system default and drops its tap.
     func reset(_ bundleIdentifier: String) {
+        retainedNeutralTaps.remove(bundleIdentifier)
         var levels = Defaults[.perAppVolumeLevels]
         levels.removeValue(forKey: bundleIdentifier)
         Defaults[.perAppVolumeLevels] = levels
@@ -135,6 +147,7 @@ final class PerAppVolumeManager: ObservableObject {
     }
 
     func resetAll() {
+        retainedNeutralTaps.removeAll()
         Defaults[.perAppVolumeLevels] = [:]
         Defaults[.perAppVolumeMuted] = []
         tearDownAllTaps()
@@ -206,6 +219,11 @@ final class PerAppVolumeManager: ObservableObject {
 
         let runningApplications = NSWorkspace.shared.runningApplications
         let runningIdentifiers = Set(runningApplications.compactMap(\.bundleIdentifier))
+        let regularAppIdentifiers = Set(
+            runningApplications
+                .filter { $0.activationPolicy == .regular }
+                .compactMap(\.bundleIdentifier)
+        )
         var nameByIdentifier: [String: String] = [:]
         for application in runningApplications {
             if let identifier = application.bundleIdentifier, let name = application.localizedName {
@@ -215,26 +233,58 @@ final class PerAppVolumeManager: ObservableObject {
 
         var processesByIdentifier: [String: [AudioObjectID]] = [:]
         var playingIdentifiers: Set<String> = []
+        var otherSystemProcesses: [AudioObjectID] = []
+        var otherSystemPlaying = false
 
+        let ownPID = ProcessInfo.processInfo.processIdentifier
         for processObject in AudioProcessQuery.processObjectIDs() {
-            guard let rawIdentifier = AudioProcessQuery.bundleIdentifier(for: processObject) else { continue }
+            if AudioProcessQuery.pid(for: processObject) == ownPID { continue }
+            let rawIdentifier = AudioProcessQuery.bundleIdentifier(for: processObject)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let isRunning = AudioProcessQuery.isRunningOutput(processObject)
 
-            let identifier = Self.canonicalBundleIdentifier(rawIdentifier, among: runningIdentifiers)
-            // Eave's own output would mean tapping ourselves.
-            guard identifier != Bundle.main.bundleIdentifier else { continue }
+            if rawIdentifier == Bundle.main.bundleIdentifier { continue }
+            if Self.isExcludedSystemAudioProcess(rawIdentifier) { continue }
 
-            processesByIdentifier[identifier, default: []].append(processObject)
-            if AudioProcessQuery.isRunningOutput(processObject) {
-                playingIdentifiers.insert(identifier)
+            let canonical = rawIdentifier.isEmpty
+                ? ""
+                : Self.canonicalBundleIdentifier(rawIdentifier, among: runningIdentifiers)
+
+            let belongsToRegularApp = !canonical.isEmpty
+                && (regularAppIdentifiers.contains(canonical) || runningIdentifiers.contains(canonical))
+
+            if belongsToRegularApp {
+                processesByIdentifier[canonical, default: []].append(processObject)
+                if isRunning {
+                    playingIdentifiers.insert(canonical)
+                }
+            } else if isRunning || hasAdjustment(for: AudioApp.otherSystemAudioBundleID) {
+                // Processes with no regular-app owner (such as iOS Simulator or CLI players)
+                // roll into one controllable "Other / System Audio" group (#4421).
+                otherSystemProcesses.append(processObject)
+                if isRunning {
+                    otherSystemPlaying = true
+                }
             }
         }
 
-        let refreshed = processesByIdentifier.map { identifier, processObjects in
+        var refreshed = processesByIdentifier.map { identifier, processObjects in
             AudioApp(
                 bundleIdentifier: identifier,
                 name: nameByIdentifier[identifier] ?? Self.fallbackName(for: identifier),
                 isPlaying: playingIdentifiers.contains(identifier),
                 processObjectIDs: processObjects.sorted()
+            )
+        }
+
+        if !otherSystemProcesses.isEmpty {
+            refreshed.append(
+                AudioApp(
+                    bundleIdentifier: AudioApp.otherSystemAudioBundleID,
+                    name: String(localized: "Other / System Audio"),
+                    isPlaying: otherSystemPlaying,
+                    processObjectIDs: otherSystemProcesses.sorted()
+                )
             )
         }
 
@@ -272,20 +322,28 @@ final class PerAppVolumeManager: ObservableObject {
             return
         }
 
-        let processesByIdentifier = Dictionary(
-            uniqueKeysWithValues: apps.map { ($0.bundleIdentifier, $0.processObjectIDs) }
+        let appsByIdentifier = Dictionary(
+            uniqueKeysWithValues: apps.map { ($0.bundleIdentifier, $0) }
         )
 
         // Drop taps that are no longer wanted, whose app has gone away, or
         // whose process set or output device has changed underneath them.
         for (identifier, tap) in taps {
-            let stillWanted = hasAdjustment(for: identifier)
-            let processObjects = processesByIdentifier[identifier]
+            let app = appsByIdentifier[identifier]
+            let isRetainedNeutral = retainedNeutralTaps.contains(identifier)
+                && (app?.isPlaying == true)
+                && tap.hasHeardAudio
+            if !isRetainedNeutral {
+                retainedNeutralTaps.remove(identifier)
+            }
+            let stillWanted = hasAdjustment(for: identifier) || isRetainedNeutral
+            let processObjects = app?.processObjectIDs
             let unchanged = tap.processObjectIDs == processObjects && tap.outputDeviceUID == deviceUID
 
             if !stillWanted || processObjects == nil || !unchanged {
                 tap.invalidate()
                 taps.removeValue(forKey: identifier)
+                retainedNeutralTaps.remove(identifier)
             }
         }
 
@@ -321,6 +379,7 @@ final class PerAppVolumeManager: ObservableObject {
     }
 
     private func tearDownAllTaps() {
+        retainedNeutralTaps.removeAll()
         for tap in taps.values {
             tap.invalidate()
         }
@@ -390,24 +449,47 @@ final class PerAppVolumeManager: ObservableObject {
 
     // MARK: - Pure helpers
 
+    nonisolated static let maximumVolume: Double = 2.0
+    nonisolated static let unityTolerance: Double = 0.005
+
     nonisolated static func clampedVolume(_ volume: Double) -> Double {
-        min(max(volume, 0), 1)
+        guard volume.isFinite else { return 1.0 }
+        return min(max(volume, 0), maximumVolume)
     }
 
-    /// The gain the tap should apply. Muting wins over the slider, so a muted
-    /// app stays silent when its level is changed.
+    nonisolated static func isUnityVolume(_ volume: Double) -> Bool {
+        abs(clampedVolume(volume) - 1.0) < unityTolerance
+    }
+
+    /// Quadratic loudness curve (Vorssaint #4440): 0.5 -> -12 dB (0.25x),
+    /// 1.0 -> unity (1.0x), 2.0 -> +12 dB (4.0x, peak-limited by BoostLimiter).
     nonisolated static func effectiveGain(volume: Double, isMuted: Bool) -> Float {
-        isMuted ? 0 : Float(clampedVolume(volume))
+        guard !isMuted else { return 0 }
+        let level = clampedVolume(volume)
+        if isUnityVolume(level) { return 1.0 }
+        return Float(level * level)
     }
 
-    /// Whether this app needs a tap at all. An app at full volume and unmuted
-    /// is left alone.
+    /// Whether this app needs a tap at all. An app at 100% and unmuted
+    /// is left alone unless already held through a drag.
     nonisolated static func needsTap(volume: Double, isMuted: Bool) -> Bool {
-        isMuted || clampedVolume(volume) != 1.0
+        isMuted || !isUnityVolume(volume)
     }
 
     nonisolated static func percentLabel(_ volume: Double) -> String {
-        "\(Int((clampedVolume(volume) * 100).rounded()))%"
+        let clamped = clampedVolume(volume)
+        let rounded = Int((clamped * 100).rounded())
+        if rounded == 100, !isUnityVolume(clamped) {
+            return clamped < 1.0 ? "99%" : "101%"
+        }
+        return "\(rounded)%"
+    }
+
+    nonisolated static func isExcludedSystemAudioProcess(_ identifier: String) -> Bool {
+        let lower = identifier.lowercased()
+        return lower == "coreaudiod"
+            || lower == "com.apple.audio.coreaudiod"
+            || lower == "com.apple.systemuiserver"
     }
 
     /// Rolls a helper process up to the app the user actually recognises.

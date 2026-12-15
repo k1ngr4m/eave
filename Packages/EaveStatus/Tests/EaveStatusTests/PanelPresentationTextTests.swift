@@ -422,9 +422,7 @@ final class PresentationTextMapperTests: XCTestCase {
         XCTAssertEqual(localization.string(.wifiActionRequestNameAccess), "允许定位以显示 Wi-Fi 网络")
         XCTAssertEqual(localization.string(.wifiActionOpenLocationSettings), "去设置中允许定位")
         XCTAssertEqual(localization.string(.wifiActionOpenSettings), "打开 Wi-Fi 设置")
-        // Eave's battery row opens Eave's own settings window, so the action keeps
-        // its original wording instead of upstream's "system power settings".
-        XCTAssertEqual(localization.string(.batteryActionOpenSettings), "打开电源设置")
+        XCTAssertEqual(localization.string(.batteryActionOpenSettings), "打开系统电源设置")
         XCTAssertEqual(
             localization.string(.batteryActionOpenAppBatterySettings),
             "打开应用电池设置"
@@ -805,7 +803,7 @@ final class PresentationTextMapperTests: XCTestCase {
     }
 
     private func makeLocalization(_ language: AppLanguage) -> Localization {
-        let suiteName = "EaveStatusTests.PresentationTextMapper.\(UUID().uuidString)"
+        let suiteName = "StatusTrioCoreTests.PresentationTextMapper.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defaults.removeTestSuite(named: suiteName)
         addTeardownBlock { TestUserDefaults.removeSuite(named: suiteName) }

@@ -74,12 +74,16 @@ public final class MenuBarStatusController {
     let store: SystemStatusStore
     let localization: Localization
     let inputSourceController = InputSourceController()
-    let highPowerModeMonitor = HighPowerModeMonitor()
+    let legacyChargeLimit: LegacyChargeLimitController
+    let chargeToFullNow: ChargeToFullNowController
     private let lowPowerModeSynchronizer = LowPowerModeControlSynchronizer()
+    private let hardwareBackgroundDemandController: HardwareBackgroundDemandController
     private let battery = HostBatteryMonitor()
     let iconPresentation: IconPresentationViewModel
-    /// Reads the AirPods battery for the ring while the ring shows it.
-    let airPodsRingDemand: AirPodsRingDemandWiring
+    let hardwareRingTracker = HardwareRingStatusTracker()
+    private var hardwareRingDemandWiring: IconHardwareDemandWiring?
+    private var airPodsDemandWiring: IconAirPodsDemandWiring?
+    private var menuBarInstancesRuntime: MenuBarInstancesRuntime?
     private let clock = ChargingEffectClock()
     private let motion = ChargingEffectMotionMonitor()
     private let openSettings: () -> Void
@@ -114,103 +118,222 @@ public final class MenuBarStatusController {
             )),
             inputMonitor: AudioInputMonitor(),
             volumeFeedback: nil,
-            refreshInterval: settings.refreshInterval,
+            refreshInterval: settings.refreshInterval(forPluggedIn: false),
             bluetoothDevices: BluetoothDeviceController(
-                accessoryBatteryReader: PmsetAccessoryBatteryWorker(),
+                accessoryBatteryReader: SystemAccessoryBatteryWorker(),
                 connectedBatteryFallback: ConnectedBluetoothBatteryFallback(),
                 connectionEvents: IOBluetoothConnectionEventMonitor(),
                 accessoryBatteryEvents: AccessoryPowerNotifyEventMonitor()
             )
         )
         self.store = store
-        airPodsRingDemand = AirPodsRingDemandWiring(settings: settings, bluetooth: store.bluetoothDevices)
+        self.hardwareBackgroundDemandController = HardwareBackgroundDemandController(store: store, settings: settings)
+        let legacyChargeLimit = LegacyChargeLimitController(
+            sessionStore: UserDefaultsLegacyChargeLimitSessionStore(defaults: defaults)
+        )
+        legacyChargeLimit.sleepPolicyProvider = { [settings] in settings.legacySleepPolicy }
+        self.legacyChargeLimit = legacyChargeLimit
+        self.chargeToFullNow = ChargeToFullNowController(
+            backend: PowerUIChargeController(),
+            sessionStore: UserDefaultsChargeToFullNowSessionStore(defaults: defaults),
+            restoreLimit: { Int(settings.chargeToFullRestoreLimit.rounded()) },
+            cancelEnabled: { settings.enablesChargeToFullCancel }
+        )
+
         store.bindInputSettings(settings)
         store.bindLocalIPSettings(settings)
-        store.bindLowPowerModeSettings(settings)
+        store.bindApplicationEnergySettings(settings)
         store.bindMobileBatterySettings(settings)
+        store.bindLowPowerModeSettings(settings)
+        store.bindBluetoothSettings(settings)
+        store.bindExternalVolumeSettings(settings)
+        store.bindExternalBrightnessSettings(settings)
+
         let appearance = StatusIconAppearance(settings: settings)
+        let hardwareRingTracker = self.hardwareRingTracker
+        let inputSourceController = self.inputSourceController
+        let registry = BuiltinIconPlugins.makeRegistry()
         iconPresentation = IconPresentationViewModel(
             snapshot: store.snapshot,
             settings: IconPresentationSettings(
                 configuration: IconPresentationConfiguration(
-                    battery: appearance.batteryOptions, connection: appearance.connectionOptions,
-                    volume: appearance.volumeOptions, bluetooth: appearance.bluetoothAudioOptions
+                    battery: appearance.batteryOptions,
+                    connection: appearance.connectionOptions,
+                    volume: appearance.volumeOptions,
+                    bluetooth: appearance.bluetoothAudioOptions,
+                    iconShape: appearance.iconShape
                 ),
                 menuBarSize: appearance.iconSize,
                 testsChargingEffect: false
             ),
             snapshots: store.$snapshot.eraseToAnyPublisher(),
             preferences: settings.iconPresentationPublisher,
-            inputSources: inputSourceController.$state.map(\.selectedDescriptor).removeDuplicates().eraseToAnyPublisher(),
-            highPowerModes: highPowerModeMonitor.$isHighPowerMode.removeDuplicates().eraseToAnyPublisher(),
-            hardwareMetrics: store.hardwareMetrics.observable.snapshotPublisher,
-            airPodsBatteries: airPodsRingDemand.airPodsBattery,
-            resolveInputs: { IconPresentationResourceResolver.inputs(snapshot: $0) }
+            inputSources: inputSourceController.$state
+                .combineLatest(settings.$inputSourceMarkerStyle)
+                .map { state, markerStyle in state.iconDescriptor(markerStyle: markerStyle) }
+                .removeDuplicates()
+                .eraseToAnyPublisher(),
+            systemPowers: store.powerSampling.$systemPower
+                .removeDuplicates()
+                .eraseToAnyPublisher(),
+            highPowerModes: store.highPowerMode.$isHighPowerMode
+                .removeDuplicates()
+                .eraseToAnyPublisher(),
+            hardwareMetrics: store.hardwareMetrics.observable.displayPublisher,
+            resolveInputs: { [store, settings, hardwareRingTracker] snapshot in
+                IconPresentationResourceResolver.menuBarLiveInputs(
+                    snapshot: snapshot,
+                    settings: settings,
+                    liveInputs: IconInstanceLiveInputs(systemStore: store),
+                    hardwareRingTracker: hardwareRingTracker
+                )
+            },
+            mapScene: { inputs, _, iconConfiguration, slotBindings in
+                let resolution = IconCompositionResolver.resolve(
+                    inputs: IconResolutionInputs(system: inputs, sources: inputs.sources),
+                    configuration: iconConfiguration,
+                    bindings: slotBindings,
+                    registry: registry
+                )
+                return IconSceneMapping(scene: resolution.scene, demand: resolution.demand)
+            }
         )
     }
 
     public func start() {
         guard statusBar == nil, !stopped else { return }
+        installIconInstanceEnvironment()
         iconPresentation.start()
-        airPodsRingDemand.start()
-        highPowerModeMonitor.start()
+        startHardwareRingDemand()
+        startAirPodsDemand()
+        startHardwareSamplingSettings()
+        hardwareBackgroundDemandController.start()
         lowPowerModeSynchronizer.start(settings: settings, helper: .shared)
-        settings.$connectionCenterSource.combineLatest(settings.$enabledPopupSections)
-            .sink { [weak self] center, sections in
-                guard let self else { return }
-                if center == .inputSource || sections.contains(.inputSource) {
-                    inputSourceController.start()
-                } else {
-                    inputSourceController.stop()
-                }
-            }
-            .store(in: &subscriptions)
-        statusBar = StatusBarController(
-            store: store, settings: settings, iconPresentation: iconPresentation, localization: localization,
-            isVisible: isVisible, openSettings: openSettings,
-            quitAction: { NSApplication.shared.terminate(nil) }, restartAction: restart,
-            chargingEffectClock: clock, inputSourceController: inputSourceController
+
+        Publishers.CombineLatest3(
+            settings.$connectionCenterSource.removeDuplicates(),
+            settings.$enabledPopupSections.removeDuplicates(),
+            settings.$menuBarInstances.removeDuplicates()
         )
-        statusBar?.setUsesTrioIcon(usesTrioIcon)
-        // The icon samples only the metrics its ring and bottom indicator show.
-        iconPresentation.$hardwareMetricDemand
-            .sink { [weak self] metrics in
+        .sink { [weak self] center, sections, instances in
+            guard let self else { return }
+            let needsInputSource = center == .inputSource
+                || sections.contains(.inputSource)
+                || Self.ringInstancesNeedInputSource(instances)
+            if needsInputSource {
+                inputSourceController.start()
+            } else {
+                inputSourceController.stop()
+            }
+        }
+        .store(in: &subscriptions)
+
+        let controller = StatusBarController(
+            store: store,
+            settings: settings,
+            iconPresentation: iconPresentation,
+            localization: localization,
+            isVisible: isVisible && settings.appIconPlacement.showsMenuBarIcon,
+            openSettings: openSettings,
+            openAppBatterySettings: openSettings,
+            quitAction: { NSApplication.shared.terminate(nil) },
+            restartAction: restart,
+            chargingEffectClock: clock,
+            inputSourceController: inputSourceController,
+            chargeToFullNow: chargeToFullNow,
+            legacyChargeLimit: legacyChargeLimit
+        )
+        controller.setUsesTrioIcon(usesTrioIcon)
+        statusBar = controller
+
+        settings.$appIconPlacement
+            .removeDuplicates()
+            .sink { [weak self] placement in
                 guard let self else { return }
-                if metrics.isEmpty {
-                    self.store.hardwareMetrics.end(.menuBarArc)
-                } else {
-                    self.store.hardwareMetrics.begin(.menuBarArc, metrics: metrics)
-                }
+                self.statusBar?.setVisible(self.isVisible && placement.showsMenuBarIcon)
+                self.updateChargingEffect()
             }
             .store(in: &subscriptions)
+
         motion.onChange = { [weak self] _ in self?.updateChargingEffect() }
         motion.start()
-        Publishers.CombineLatest3(store.$snapshot.map(\.battery).removeDuplicates(),
-                                  settings.$showsMenuBarChargingEffect.removeDuplicates(),
-                                  store.$isDisplayAsleep.removeDuplicates())
-            .sink { [weak self] battery, enabled, asleep in
-                guard let self else { return }
-                clock.update(battery: battery, enabled: enabled && isVisible && usesTrioIcon, reduceMotion: motion.shouldReduceMotion, displayAsleep: asleep)
-            }
-            .store(in: &subscriptions)
+        Publishers.CombineLatest3(
+            store.$snapshot.map(\.battery).removeDuplicates(),
+            settings.$showsMenuBarChargingEffect.removeDuplicates(),
+            store.$isDisplayAsleep.removeDuplicates()
+        )
+        .sink { [weak self] battery, enabled, asleep in
+            guard let self else { return }
+            clock.update(
+                battery: battery,
+                enabled: enabled && isVisible && settings.appIconPlacement.showsMenuBarIcon && usesTrioIcon,
+                reduceMotion: motion.shouldReduceMotion,
+                displayAsleep: asleep
+            )
+        }
+        .store(in: &subscriptions)
+
         store.bluetoothDevices.setHostMonitoringEnabled(true)
         store.start()
+
+        legacyChargeLimit.onHelperDemandChanged = { required in
+            if required {
+                PrivilegedHelperManager.shared.ensureSharedHelperRegistered()
+            } else {
+                PrivilegedHelperManager.shared.releaseSharedHelperDemand()
+            }
+        }
+        legacyChargeLimit.onCommandCompleted = { [weak self] in
+            self?.store.refreshBatteryBurst()
+        }
+        legacyChargeLimit.start(
+            batteries: store.$snapshot.dropFirst().map(\.battery)
+                .removeDuplicates()
+                .eraseToAnyPublisher()
+        )
+
+        MenuBarInstancePresetSeeder.ensureBuiltIns(store: settings, localization: localization)
+        let runtime = MenuBarInstancesRuntime(
+            store: store,
+            settings: settings,
+            statusBarController: controller,
+            localization: localization,
+            openSettings: openSettings,
+            openMenuBarInstanceSettings: { [weak self] _ in
+                self?.openSettings()
+            },
+            inputSourceChanges: inputSourceController.$state
+                .removeDuplicates()
+                .eraseToAnyPublisher()
+        )
+        runtime.start()
+        menuBarInstancesRuntime = runtime
     }
 
     public func stop() {
         guard !stopped else { return }
         stopped = true
+        legacyChargeLimit.stop()
+        menuBarInstancesRuntime?.stop()
+        menuBarInstancesRuntime = nil
+        IconInstanceSceneBuilder.installedEnvironment = .builtin
+        settings.flushPendingPersists()
         statusBar?.stop()
         statusBar = nil
         subscriptions.removeAll()
+        hardwareBackgroundDemandController.stop()
+        hardwareRingDemandWiring?.stop()
+        hardwareRingDemandWiring = nil
+        airPodsDemandWiring?.stop()
+        airPodsDemandWiring = nil
+        store.hardwareMetrics.end(.menuBarArc)
+        store.hardwareMetrics.end(.dock)
         lowPowerModeSynchronizer.stop()
-        highPowerModeMonitor.stop()
         inputSourceController.stop()
         PrivilegedHelperManager.shared.stop()
         motion.onChange = nil
         motion.stop()
         clock.stop()
-        airPodsRingDemand.stop()
         store.bluetoothDevices.setHostMonitoringEnabled(false)
         store.stop()
         iconPresentation.stop()
@@ -246,22 +369,153 @@ public final class MenuBarStatusController {
     var dockChargingEffectEnabled: AnyPublisher<Bool, Never> {
         settings.$showsDockChargingEffect.removeDuplicates().eraseToAnyPublisher()
     }
+
     public func setVisible(_ visible: Bool) {
         isVisible = visible
-        statusBar?.setVisible(visible)
+        statusBar?.setVisible(visible && settings.appIconPlacement.showsMenuBarIcon)
         updateChargingEffect()
     }
+
     public func setUsesTrioIcon(_ enabled: Bool) {
         usesTrioIcon = enabled
         statusBar?.setUsesTrioIcon(enabled)
         updateChargingEffect()
     }
+
     public func setLanguage(identifier: String?) {
         localization.setPreference(identifier.map { .language(AppLanguage.resolved(preferredLanguages: [$0])) } ?? .system)
     }
 
+    private func installIconInstanceEnvironment() {
+        let store = self.store
+        let inputSourceController = self.inputSourceController
+        IconInstanceSceneBuilder.installedEnvironment = .installed(
+            liveInputs: { [weak store, weak inputSourceController] in
+                guard let store else { return .empty }
+                return IconInstanceLiveInputs(
+                    systemStore: store,
+                    inputSourceState: inputSourceController?.state,
+                    systemPower: store.powerSampling.systemPower,
+                    isHighPowerMode: store.highPowerMode.isHighPowerMode
+                )
+            },
+            registry: { BuiltinIconPlugins.makeRegistry() }
+        )
+    }
+
+    private func startHardwareRingDemand() {
+        let wiring = IconHardwareDemandWiring(
+            demand: iconPresentation.demand,
+            placement: settings.appIconPlacement,
+            apply: { [weak self] demands in
+                guard let self else { return }
+                if let menuBar = demands.menuBar {
+                    self.store.hardwareMetrics.begin(.menuBarArc, metrics: menuBar)
+                } else {
+                    self.store.hardwareMetrics.end(.menuBarArc)
+                }
+                if let dock = demands.dock {
+                    self.store.hardwareMetrics.begin(.dock, metrics: dock)
+                } else {
+                    self.store.hardwareMetrics.end(.dock)
+                }
+            }
+        )
+        hardwareRingDemandWiring = wiring
+        wiring.start(
+            demands: iconPresentation.$demand.eraseToAnyPublisher(),
+            placements: settings.$appIconPlacement.eraseToAnyPublisher()
+        )
+    }
+
+    private func startAirPodsDemand() {
+        let wiring = IconAirPodsDemandWiring(
+            settings: settings,
+            bluetooth: store.bluetoothDevices,
+            onBluetoothDemandChange: { [weak self] active in
+                self?.store.setIconBluetoothDemand(active)
+            },
+            onRefresh: { [weak self] in
+                self?.iconPresentation.refresh()
+            }
+        )
+        airPodsDemandWiring = wiring
+        wiring.start()
+    }
+
+    private func startHardwareSamplingSettings() {
+        store.hardwareMetrics.cadenceProvider = { [weak self] collector, context in
+            guard let settings = self?.settings else { return 0 }
+            return TimeInterval(settings.hardwareCadenceSeconds(for: collector, context: context))
+        }
+        store.hardwareMetrics.observable.setDisplayInterval(
+            TimeInterval(settings.hardwareUIRefreshIntervalSeconds)
+        )
+        settings.$hardwareUIRefreshIntervalSeconds
+            .removeDuplicates()
+            .sink { [weak self] seconds in
+                self?.store.hardwareMetrics.observable.setDisplayInterval(TimeInterval(seconds))
+            }
+            .store(in: &subscriptions)
+        settings.samplingCadencePublisher
+            .debounce(for: .milliseconds(80), scheduler: RunLoop.main)
+            .sink { [weak self] in
+                self?.store.hardwareMetrics.cadenceDidChange()
+            }
+            .store(in: &subscriptions)
+        applyHardwareSamplingSettings(
+            temperatureEnabled: settings.hardwareTemperatureMonitoringEnabled,
+            cpuRingCenterContent: settings.cpuRingCenterContent
+        )
+        store.hardwareMetrics.includesPurgeableInMemoryUsed = settings.includesPurgeableInMemoryUsed
+        settings.$includesPurgeableInMemoryUsed
+            .removeDuplicates()
+            .sink { [weak self] include in
+                self?.store.hardwareMetrics.includesPurgeableInMemoryUsed = include
+            }
+            .store(in: &subscriptions)
+        Publishers.CombineLatest(
+            settings.$hardwareTemperatureMonitoringEnabled,
+            settings.$cpuRingCenterContent
+        )
+        .removeDuplicates { lhs, rhs in
+            lhs.0 == rhs.0 && lhs.1 == rhs.1
+        }
+        .sink { [weak self] enabled, content in
+            self?.applyHardwareSamplingSettings(
+                temperatureEnabled: enabled,
+                cpuRingCenterContent: content
+            )
+        }
+        .store(in: &subscriptions)
+    }
+
+    private func applyHardwareSamplingSettings(
+        temperatureEnabled: Bool,
+        cpuRingCenterContent: HardwareRingCenterContent
+    ) {
+        store.hardwareMetrics.temperatureMonitoringEnabled = temperatureEnabled
+        store.hardwareMetrics.wantsRingCPUFrequency =
+            !temperatureEnabled || cpuRingCenterContent == .frequency
+    }
+
+    nonisolated static func ringInstancesNeedInputSource(_ configuration: MenuBarInstancesConfiguration) -> Bool {
+        configuration.instances.contains { instance in
+            guard instance.isEnabled, let fields = instance.content.ring else { return false }
+            return fields.connectionCenterSource == .inputSource
+        }
+    }
+
     private func updateChargingEffect() {
-        clock.update(battery: store.snapshot.battery, enabled: statusBar != nil && settings.showsMenuBarChargingEffect && isVisible && usesTrioIcon,
-                     reduceMotion: motion.shouldReduceMotion, displayAsleep: store.isDisplayAsleep)
+        clock.update(
+            battery: store.snapshot.battery,
+            enabled: statusBar != nil
+                && settings.showsMenuBarChargingEffect
+                && isVisible
+                && settings.appIconPlacement.showsMenuBarIcon
+                && usesTrioIcon,
+            reduceMotion: motion.shouldReduceMotion,
+            displayAsleep: store.isDisplayAsleep
+        )
     }
 }

@@ -1086,8 +1086,11 @@ extension Defaults.Keys {
     static let stockChartCollapsed = Key<Bool>("stockChartCollapsed", default: true)
     static let stockSelectedCode = Key<String?>("stockSelectedCode", default: nil)
     static let enableLLMUsageFeature = Key<Bool>("enableLLMUsageFeature", default: false)
+    static let enableUsageRemainingDisplay = Key<Bool>("enableUsageRemainingDisplay", default: false)
     static let enableClaudeProvider = Key<Bool>("enableClaudeProvider", default: true)
     static let enableCodexProvider = Key<Bool>("enableCodexProvider", default: true)
+    static let enableCopilotProvider = Key<Bool>("enableCopilotProvider", default: false)
+    static let copilotHost = Key<String>("copilotHost", default: "github.com")
     static let showCodexLiveActivity = Key<Bool>("showCodexLiveActivity", default: true)
     static let agentCardOrder = Key<[String]>("agentCardOrder", default: AgentCard.allCases.map(\.rawValue))
     static let agentHiddenCards = Key<[String]>("agentHiddenCards", default: [])
@@ -1097,6 +1100,9 @@ extension Defaults.Keys {
     static let enableCursorProvider = Key<Bool>("enableCursorProvider", default: true)
     static let enableAntigravityProvider = Key<Bool>("enableAntigravityProvider", default: true)
     static let enableNewAPIProvider = Key<Bool>("enableNewAPIProvider", default: false)
+    static let enableOpenRouterProvider = Key<Bool>("enableOpenRouterProvider", default: false)
+    static let openRouterUsageAnalytics = Key<Bool>("openRouterUsageAnalytics", default: false)
+    static let enableDeepSeekProvider = Key<Bool>("enableDeepSeekProvider", default: false)
     static let newAPIAccounts = Key<[NewAPIAccount]>("newAPIAccounts", default: [])
     static let autoStartStatsMonitoring = Key<Bool>("autoStartStatsMonitoring", default: true)
     static let statsStopWhenNotchCloses = Key<Bool>("statsStopWhenNotchCloses", default: true)
@@ -1173,6 +1179,11 @@ extension Defaults.Keys {
     static let showCaffeinateIcon = Key<Bool>("showCaffeinateIcon", default: true)
     static let caffeinateDefaultDuration = Key<CaffeinateDuration>("caffeinateDefaultDuration", default: .indefinite)
     static let caffeinateKeepsDisplayAwake = Key<Bool>("caffeinateKeepsDisplayAwake", default: true)
+
+    // MARK: Cleaning Toggles (Notch Toolbar)
+    // Active cleaning state is runtime-only and never persisted across restarts.
+    static let showScreenCleaningIcon = Key<Bool>("showScreenCleaningIcon", default: true)
+    static let showKeyboardCleaningIcon = Key<Bool>("showKeyboardCleaningIcon", default: true)
 
     static let enableScreenText = Key<Bool>("enableScreenText", default: true)
 
@@ -1293,6 +1304,10 @@ extension Defaults.Keys {
 
     /// Whether the sung line is swept or simply lit.
     static let lyricHighlightStyle = Key<LyricHighlightStyle>("lyricHighlightStyle", default: .sweep)
+    /// Also asks NetEase when LRCLIB/QQ only times lines, for lyrics timed word by word.
+    static let preferWordTimedLyrics = Key<Bool>("preferWordTimedLyrics", default: false)
+    /// How much disk the kept lyrics may take, in megabytes (`LyricsDiskCache`). 0 keeps none.
+    static let lyricsCacheLimitMB = Key<Int>("lyricsCacheLimitMB", default: 50)
     /// Keeps the current line under the closed notch after the panel is gone.
     static let pinnedLyricFontSize = Key<CGFloat>("pinnedLyricFontSize", default: 10)
     static let pinnedLyricContext = Key<PinnedLyricContext>("pinnedLyricContext", default: .current)

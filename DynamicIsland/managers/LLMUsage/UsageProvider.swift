@@ -2,15 +2,18 @@ import Foundation
 import Defaults
 
 enum ProviderID: String, CaseIterable, Identifiable {
-    case claude, codex, cursor, antigravity, newAPI
+    case claude, codex, cursor, copilot, antigravity, newAPI, openrouter, deepseek
     var id: String { rawValue }
     var displayName: String {
         switch self {
         case .claude: return "Claude"
         case .codex: return "Codex"
         case .cursor: return "Cursor"
+        case .copilot: return "Copilot"
         case .antigravity: return "Antigravity"
         case .newAPI: return "New API"
+        case .openrouter: return "OpenRouter"
+        case .deepseek: return "DeepSeek"
         }
     }
     var enabledKey: Defaults.Key<Bool> {
@@ -18,8 +21,11 @@ enum ProviderID: String, CaseIterable, Identifiable {
         case .claude: return .enableClaudeProvider
         case .codex: return .enableCodexProvider
         case .cursor: return .enableCursorProvider
+        case .copilot: return .enableCopilotProvider
         case .antigravity: return .enableAntigravityProvider
         case .newAPI: return .enableNewAPIProvider
+        case .openrouter: return .enableOpenRouterProvider
+        case .deepseek: return .enableDeepSeekProvider
         }
     }
 }
@@ -28,6 +34,7 @@ struct UsageTotals: Equatable, Codable {
     var inputTokens: Int = 0
     var outputTokens: Int = 0
     var costUSD: Double = 0
+    var requestCount: Int = 0
     var hasUnpricedModel: Bool = false
     var isPercentage: Bool = false
     var totalTokens: Int { inputTokens + outputTokens }
@@ -69,6 +76,8 @@ struct UsageSnapshot: Equatable {
     var quotaUpdatedAt: Date? = nil
     var quotaIsStale = false
     var newAPIAccounts: [NewAPIAccountSnapshot] = []
+    var copilotQuotas: [CopilotQuota] = []
+    var deepSeekBalance: DeepSeekBalanceResponse? = nil
     /// True once a provider has read this machine's own agent logs for the
     /// snapshot, so the view can show local totals next to any quota gauges.
     var hasLocalUsage = false

@@ -123,7 +123,7 @@ final class BluetoothListeningModeSyntheticPreviewTests: XCTestCase {
         let second = PreviewLocalization.forCode("de")
         XCTAssertTrue(first === second, "same code must reuse one instance")
 
-        let english = Localization(defaults: UserDefaults(suiteName: "Eave.Test.English")!, preferredLanguages: ["en"])
+        let english = Localization(defaults: UserDefaults(suiteName: "StatusTrio.Test.English")!, preferredLanguages: ["en"])
         english.setPreference(.language(.english))
         let german = PreviewLocalization.forCode("de")!
         XCTAssertNotEqual(

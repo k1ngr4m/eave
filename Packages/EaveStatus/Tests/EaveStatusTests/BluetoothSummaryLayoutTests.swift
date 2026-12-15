@@ -742,7 +742,7 @@ final class BluetoothSummaryLayoutTests: XCTestCase {
     }
 
     private func renderWiFiRow() throws -> SummaryActionAlignmentProbe {
-        let suite = "EaveStatusTests.BluetoothSummary.WiFi.\(UUID().uuidString)"
+        let suite = "StatusTrioCoreTests.BluetoothSummary.WiFi.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removeTestSuite(named: suite) }
         let localization = Localization(defaults: defaults, preferredLanguages: ["en"])
@@ -798,7 +798,7 @@ final class BluetoothSummaryLayoutTests: XCTestCase {
         showsPowerControl: Bool = true,
         radioPower: BluetoothRadioPower = .on
     ) async throws -> (NSView, BluetoothDeviceController) {
-        let suite = "EaveStatusTests.BluetoothSummary.\(UUID().uuidString)"
+        let suite = "StatusTrioCoreTests.BluetoothSummary.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removeTestSuite(named: suite) }
         let localization = Localization(defaults: defaults, preferredLanguages: ["en"])

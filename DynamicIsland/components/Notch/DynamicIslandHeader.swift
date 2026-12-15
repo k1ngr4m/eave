@@ -26,6 +26,8 @@ struct DynamicIslandHeader: View {
     @ObservedObject var timerManager = TimerManager.shared
     @ObservedObject var doNotDisturbManager = DoNotDisturbManager.shared
     @ObservedObject var caffeinateManager = CaffeinateManager.shared
+    @ObservedObject var screenCleaningManager = ScreenCleaningManager.shared
+    @ObservedObject var keyboardCleaningManager = KeyboardCleaningManager.shared
     @State private var showTimerPopover = false
     @State private var showPerAppVolumePopover = false
     @State private var showCaffeinatePopover = false
@@ -36,6 +38,8 @@ struct DynamicIslandHeader: View {
     @Default(.showPerAppVolumeIcon) var showPerAppVolumeIcon
     @Default(.enableCaffeinate) var enableCaffeinate
     @Default(.showCaffeinateIcon) var showCaffeinateIcon
+    @Default(.showScreenCleaningIcon) var showScreenCleaningIcon
+    @Default(.showKeyboardCleaningIcon) var showKeyboardCleaningIcon
     @Default(.enableMinimalisticUI) var enableMinimalisticUI
     
     /// Point size per symbol, so the row reads as one size.
@@ -241,6 +245,32 @@ struct DynamicIslandHeader: View {
                             }
                         }
 
+                        if showScreenCleaningIcon {
+                            QuickToggleButton(
+                                isActive: screenCleaningManager.isActive,
+                                help: "Clean screen",
+                                action: { screenCleaningManager.toggle() }
+                            ) {
+                                headerGlyph(
+                                    "sparkles.tv.fill",
+                                    color: screenCleaningManager.isActive ? .accentColor : Color.primary
+                                )
+                            }
+                        }
+
+                        if showKeyboardCleaningIcon {
+                            QuickToggleButton(
+                                isActive: keyboardCleaningManager.isActive,
+                                help: "Clean keyboard",
+                                action: { keyboardCleaningManager.toggle() }
+                            ) {
+                                headerGlyph(
+                                    "keyboard.badge.eye",
+                                    color: keyboardCleaningManager.isActive ? .accentColor : Color.primary
+                                )
+                            }
+                        }
+
                         if Defaults[.settingsIconInNotch] {
                             Button(action: {
                                 SettingsWindowController.shared.showWindow()
@@ -313,4 +343,25 @@ struct DynamicIslandHeader: View {
     DynamicIslandHeader()
         .environmentObject(DynamicIslandViewModel())
         .environmentObject(WebcamManager.shared)
+}
+
+/// Quick toggle button in the notch toolbar: matches existing header capsule buttons
+/// with an active highlight state and VoiceOver selected trait.
+private struct QuickToggleButton<Glyph: View>: View {
+    let isActive: Bool
+    let help: LocalizedStringKey
+    let action: () -> Void
+    @ViewBuilder let glyph: Glyph
+
+    var body: some View {
+        Button(action: action) {
+            Capsule()
+                .fill(Color.notchBackground)
+                .frame(width: 30, height: 30)
+                .overlay { glyph }
+        }
+        .buttonStyle(PlainButtonStyle())
+        .help(help)
+        .accessibilityAddTraits(isActive ? [.isSelected] : [])
+    }
 }

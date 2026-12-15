@@ -1,10 +1,11 @@
-// Extracted from upstream Status Trio (Apache-2.0) for the Eave port. Only the
-// colour conversion half is kept; the per-slot editing half belongs to the icon
-// designer, which Eave does not carry.
 import AppKit
 import SwiftUI
 
 enum IconAppearanceColorConversion {
+    static func resolvedColor(from value: IconRGBA) -> Color {
+        value.isPrimaryAdaptive ? .primary : color(from: value)
+    }
+
     static func color(from value: IconRGBA) -> Color {
         let color = value.normalized()
         return Color(

@@ -198,8 +198,19 @@ final class SystemStatusStore: ObservableObject {
     /// Keep-awake quick actions (#295): display assertion plus the helper-backed
     /// lid-close toggle. Dormant until the user turns one on.
     let sleepControl: SleepControlController
+    /// System light/dark appearance quick action. Reads/writes through the
+    /// runtime-resolved SkyLight entry points; inert when they are missing.
+    let appearance: SystemAppearanceController
+    /// Night Shift quick action. Reads/writes through a validated
+    /// CoreBrightness client; inert when the ABI does not match.
+    let nightShift: NightShiftController
+    /// One-shot session commands (Lock Screen, Screen Saver).
+    let sessionActions: SessionActionController
     /// The low-battery → Low Power Mode automation (#246).
     private let lowPowerAutoEnable = LowPowerAutoEnableController()
+    /// The full-battery → Low Power Mode automation (#423). Independent of the
+    /// one above: its own switch, its own cycle.
+    private let lowPowerAutoDisable = LowPowerAutoDisableController()
     private var autoLowPowerVerificationTask: Task<Void, Never>?
     private var autoLowPowerVerificationRequested = false
     private var autoLowPowerHelperVerified = false
@@ -208,6 +219,7 @@ final class SystemStatusStore: ObservableObject {
     private let helperReadiness: any HelperReadinessProviding
 
     private let batteryMonitor: any BatteryMonitoring
+    private var batteryBurstTask: Task<Void, Never>?
     private let wifiMonitor: any WiFiMonitoring
     private let connectionMonitor: (any NetworkConnectionMonitoring)?
     private let vpnMonitor: (any VPNMonitoring)?
@@ -250,6 +262,11 @@ final class SystemStatusStore: ObservableObject {
     /// than battery events, so each has its own subscription to re-evaluate.
     private var lowPowerAutoEnableThresholdCancellable: AnyCancellable?
     private var lowPowerAutoEnableReadinessCancellable: AnyCancellable?
+    /// The #423 automation follows the same shape: its own switch, threshold,
+    /// and readiness trigger, so a change to any of them re-evaluates the
+    /// current snapshot instead of waiting for a battery tick.
+    private var lowPowerAutoDisableCancellable: AnyCancellable?
+    private var lowPowerAutoDisableThresholdCancellable: AnyCancellable?
     /// The settings that drive the low-battery automation. Weak so the store
     /// does not extend the settings lifetime past the app environment.
     private weak var boundLowPowerSettings: SettingsStore?
@@ -262,6 +279,7 @@ final class SystemStatusStore: ObservableObject {
     private var inputSettingEnabled = false
     private var isInputEnabled = false
     private var refreshTask: Task<Void, Never>?
+    private var lastFallbackRefreshAt: Date?
     private var fallbackTickCount = 0
     /// Consecutive fallback ticks skipped because the display was asleep. Reset
     /// by either wake notification and whenever a tick actually runs, so
@@ -283,6 +301,7 @@ final class SystemStatusStore: ObservableObject {
     nonisolated(unsafe) private var systemSleepObserver: NSObjectProtocol?
     nonisolated(unsafe) private var displaySleepObserver: NSObjectProtocol?
     nonisolated(unsafe) private var displayWakeObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var diskTopologyObservers: [NSObjectProtocol] = []
     /// A Low Power Mode change can leave the rest of the battery reading
     /// identical, so `BatteryMonitor`'s re-read publishes no new snapshot and
     /// the controllers would stay stale. This documented Foundation event
@@ -331,6 +350,10 @@ final class SystemStatusStore: ObservableObject {
     /// True while the display is asleep. The fallback poll skips its work then,
     /// because no menu bar or Dock tile is on screen to keep fresh.
     @Published private(set) var isDisplayAsleep = false
+    /// Bumped on every system wake. UI owners use it to re-materialize state
+    /// that macOS can leave stale across a full sleep, independent of the
+    /// display-sleep flag.
+    @Published private(set) var systemWakeGeneration: UInt64 = 0
     private var isSettingsVisible = false
     private var isBrightnessSettingsVisible = false
     private var isBluetoothMonitoringSuspendedForPower = false
@@ -394,6 +417,9 @@ final class SystemStatusStore: ObservableObject {
         lowPowerMode: LowPowerModeController = LowPowerModeController(),
         highPowerMode: HighPowerModeController = HighPowerModeController(),
         sleepControl: SleepControlController = SleepControlController(),
+        appearance: SystemAppearanceController = SystemAppearanceController(),
+        nightShift: NightShiftController = NightShiftController(),
+        sessionActions: SessionActionController = SessionActionController(),
         helperReadiness: (any HelperReadinessProviding)? = nil,
         powerModeNotifications: any PowerModeNotificationMonitoring = PowerModeNotificationMonitor(),
         vpnConnectionController: any VPNConnectionControlling = SystemVPNConnectionController(),
@@ -433,6 +459,9 @@ final class SystemStatusStore: ObservableObject {
         self.lowPowerMode = lowPowerMode
         self.highPowerMode = highPowerMode
         self.sleepControl = sleepControl
+        self.appearance = appearance
+        self.nightShift = nightShift
+        self.sessionActions = sessionActions
         self.helperReadiness = helperReadiness ?? SharedHelperReadiness()
         self.powerModeNotifications = powerModeNotifications
         self.snapshot = initialSnapshot
@@ -464,6 +493,9 @@ final class SystemStatusStore: ObservableObject {
         if let displayWakeObserver {
             wakeNotificationCenter.removeObserver(displayWakeObserver)
         }
+        for observer in diskTopologyObservers {
+            wakeNotificationCenter.removeObserver(observer)
+        }
         if let powerStateObserver {
             NotificationCenter.default.removeObserver(powerStateObserver)
         }
@@ -489,6 +521,7 @@ final class SystemStatusStore: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                self.systemWakeGeneration &+= 1
                 // Either wake notification self-heals the flag: a wake cycle
                 // that delivers only this one must not leave the fallback poll
                 // disabled for the rest of the session. A dark or network wake
@@ -561,6 +594,10 @@ final class SystemStatusStore: ObservableObject {
                 guard let self else { return }
                 self.isDisplayAsleep = false
                 self.isApplicationEnergyDisplayAsleep = false
+                // System wake remains the primary path; a display wake can
+                // also resume collectors left parked by a missed system wake.
+                self.hardwareMetrics.wake(from: .display)
+                self.topApps.wake()
                 // A display wake also proves that the system is awake, even
                 // when its separate system-wake notification was missed.
                 self.isApplicationEnergySystemAsleep = false
@@ -576,6 +613,15 @@ final class SystemStatusStore: ObservableObject {
                 self.reconcileBluetoothDemand()
                 self.recoverAll()
                 self.refreshAll()
+            }
+        }
+
+        diskTopologyObservers = [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification].map { name in
+            wakeNotificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, !self.hasStopped else { return }
+                    self.hardwareMetrics.diskTopologyDidChange()
+                }
             }
         }
 
@@ -726,6 +772,10 @@ final class SystemStatusStore: ObservableObject {
         lowPowerAutoEnableThresholdCancellable = nil
         lowPowerAutoEnableReadinessCancellable?.cancel()
         lowPowerAutoEnableReadinessCancellable = nil
+        lowPowerAutoDisableCancellable?.cancel()
+        lowPowerAutoDisableCancellable = nil
+        lowPowerAutoDisableThresholdCancellable?.cancel()
+        lowPowerAutoDisableThresholdCancellable = nil
         resetAutoLowPowerVerification()
         boundLowPowerSettings = nil
         appleDeviceSettingsCancellable?.cancel()
@@ -763,10 +813,14 @@ final class SystemStatusStore: ObservableObject {
             wakeNotificationCenter.removeObserver(displayWakeObserver)
             self.displayWakeObserver = nil
         }
+        for observer in diskTopologyObservers {
+            wakeNotificationCenter.removeObserver(observer)
+        }
         if let powerStateObserver {
             NotificationCenter.default.removeObserver(powerStateObserver)
             self.powerStateObserver = nil
         }
+        diskTopologyObservers.removeAll()
         powerModeNotifications.stop()
         lowPowerMode.onSuccessfulWrite = nil
         highPowerMode.onSuccessfulWrite = nil
@@ -1277,6 +1331,24 @@ final class SystemStatusStore: ObservableObject {
         setPopoverVisible(true)
     }
 
+    /// Re-reads the battery immediately and twice more shortly after. A legacy
+    /// (firmware) charge command can change the charging state without an IOPS
+    /// power-source notification, so the panel subtitle would otherwise stay on
+    /// "已连接电源" until the fallback poll. The short burst covers the moment the
+    /// hardware actually flips between charging and not charging.
+    func refreshBatteryBurst() {
+        batteryMonitor.refresh()
+        batteryBurstTask?.cancel()
+        batteryBurstTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(700))
+            guard !Task.isCancelled, let self, !self.hasStopped else { return }
+            self.batteryMonitor.refresh()
+            try? await Task.sleep(for: .milliseconds(1300))
+            guard !Task.isCancelled, !self.hasStopped else { return }
+            self.batteryMonitor.refresh()
+        }
+    }
+
     func bindExternalVolumeSettings(_ settings: SettingsStore) {
         guard !hasStopped else { return }
         boundExternalVolumeSettings = settings
@@ -1331,6 +1403,14 @@ final class SystemStatusStore: ObservableObject {
         // called after stop() it must not resurrect polling.
         guard hasStarted, !hasStopped else { return }
         startRefreshTask()
+        // A power-source switch can shorten the interval. If the last poll is
+        // already older than the new interval, read now instead of waiting a
+        // full new cycle at the old cadence.
+        let seconds = TimeInterval(interval.components.seconds)
+        if let lastFallbackRefreshAt,
+           Date().timeIntervalSince(lastFallbackRefreshAt) >= seconds {
+            fallbackRefreshTick()
+        }
     }
 
     func setPopoverVisible(_ visible: Bool) {
@@ -1358,6 +1438,7 @@ final class SystemStatusStore: ObservableObject {
             bluetoothDevices.setSystemSleeping(false)
             lowPowerMode.refresh()
             highPowerMode.refresh()
+            sleepControl.verifyLidStateIfActive()
         }
         mobileBattery.setSurfaceVisible(visible)
         updateAppleRefreshDemand()
@@ -1413,6 +1494,13 @@ final class SystemStatusStore: ObservableObject {
         updateBrightnessDetailsVisibility()
     }
 
+    /// Manual retry from the Brightness settings page: clear the cached failure
+    /// for one display and probe it again.
+    func retryBrightness(displayID: String) {
+        guard !hasStopped else { return }
+        brightnessMonitor.retry(displayID: displayID)
+    }
+
     func activateWiFiPanel() {
         guard !hasStopped else { return }
         wifiNetworks.activate(nameAccess: popupSnapshot.wifi.nameAccess)
@@ -1466,6 +1554,7 @@ final class SystemStatusStore: ObservableObject {
     /// icon are currently drawing.
     private func fallbackRefreshTick() {
         guard !hasStopped else { return }
+        lastFallbackRefreshAt = Date()
 
         // Asleep skips this tick's work: the timer keeps ticking, the stride
         // counter does not advance, and either wake notification clears the flag
@@ -1736,6 +1825,9 @@ final class SystemStatusStore: ObservableObject {
                 self.evaluateLowPowerAutoEnable(
                     battery: self.snapshot.battery, controlsOverride: enabled
                 )
+                self.evaluateLowPowerAutoDisable(
+                    battery: self.snapshot.battery, controlsOverride: enabled
+                )
             }
         lowPowerModeSnapshotCancellable = $snapshot
             .map(\.battery)
@@ -1744,6 +1836,7 @@ final class SystemStatusStore: ObservableObject {
                 guard let self else { return }
                 self.handleBatteryPowerModeSnapshot(battery)
                 self.evaluateLowPowerAutoEnable(battery: battery)
+                self.evaluateLowPowerAutoDisable(battery: battery)
             }
         // The daemon clears the other mode itself, so a successful switch must
         // re-read the counterpart instead of leaving its old state on screen.
@@ -1781,10 +1874,33 @@ final class SystemStatusStore: ObservableObject {
                 self.evaluateLowPowerAutoEnable(
                     battery: self.snapshot.battery, readinessOverride: ready
                 )
+                self.evaluateLowPowerAutoDisable(
+                    battery: self.snapshot.battery, readinessOverride: ready
+                )
                 // Helper approval changes which state is readable: before it,
                 // the probes fail quietly; afterwards they can report the real
                 // mode. Re-read both without waiting for a battery snapshot.
                 if ready { self.refreshPowerModeControllers() }
+            }
+        lowPowerAutoDisableCancellable = settings.$autoDisablesLowPowerModeAtThreshold
+            .removeDuplicates()
+            .sink { [weak self] enabled in
+                guard let self else { return }
+                // Enabling the automation while the battery is already high
+                // must not wait for the next snapshot to act.
+                self.evaluateLowPowerAutoDisable(
+                    battery: self.snapshot.battery, automationOverride: enabled
+                )
+            }
+        // The auto-disable threshold is a precondition of #423, not a battery
+        // event: moving it re-evaluates the current snapshot at once.
+        lowPowerAutoDisableThresholdCancellable = settings.$lowPowerAutoDisableThreshold
+            .removeDuplicates()
+            .sink { [weak self] threshold in
+                guard let self else { return }
+                self.evaluateLowPowerAutoDisable(
+                    battery: self.snapshot.battery, thresholdOverride: threshold
+                )
             }
     }
 
@@ -1859,6 +1975,41 @@ final class SystemStatusStore: ObservableObject {
         if lowPowerAutoEnable.evaluate(battery: battery, threshold: threshold, isEnabled: true) {
             lowPowerMode.setLowPowerMode(true)
         }
+    }
+
+    /// #423: Low Power Mode is switched back off once the battery reaches the
+    /// auto-disable threshold. The automation switch, the helper-backed
+    /// control, and a usable helper must all be on; the power source is
+    /// irrelevant, because charging to a level is the usual case.
+    ///
+    /// The helper readiness is read from the current state rather than verified
+    /// per cycle: an unusable helper leaves the cycle armed, so the positive
+    /// readiness event that follows still performs the one write.
+    private func evaluateLowPowerAutoDisable(
+        battery: BatteryStatus,
+        controlsOverride: Bool? = nil,
+        automationOverride: Bool? = nil,
+        thresholdOverride: Double? = nil,
+        readinessOverride: Bool? = nil
+    ) {
+        guard let settings = boundLowPowerSettings else { return }
+        // The snapshot before `start()` is the 100% placeholder. It must not
+        // consume the high-battery cycle: a launch at 70% with Low Power Mode
+        // on has to turn the mode off once the first real reading arrives.
+        guard hasStarted else { return }
+        // @Published emits in willSet, so subscribers pass the incoming value
+        // instead of reading the property's previous value during delivery.
+        let isEnabled = (automationOverride ?? settings.autoDisablesLowPowerModeAtThreshold)
+            && (controlsOverride ?? settings.controlsLowPowerMode)
+            && HighPowerModeController.supportsCurrentPlatform
+        let threshold = thresholdOverride ?? settings.lowPowerAutoDisableThreshold
+        guard lowPowerAutoDisable.evaluate(
+            battery: battery,
+            threshold: threshold,
+            isEnabled: isEnabled,
+            isHelperReady: readinessOverride ?? helperReadiness.isReady
+        ) else { return }
+        lowPowerMode.setLowPowerMode(false)
     }
 
     private func resetAutoLowPowerVerification() {
@@ -1992,11 +2143,11 @@ final class SystemStatusStore: ObservableObject {
                 // user is currently scrolling.
                 var reconciled = value
                 reconciled.scalar = pending
-                liveInput = reconciled
+                if liveInput != reconciled { liveInput = reconciled }
                 return
             }
         }
-        liveInput = value
+        if liveInput != value { liveInput = value }
     }
 
     /// Starts and stops the wired link read.

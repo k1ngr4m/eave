@@ -214,7 +214,7 @@ final class PowerCardSurfaceRenderingTests: XCTestCase {
     }
 
     private func makeLocalization() -> Localization {
-        let suite = "EaveStatusTests.PowerCardSurface.\(UUID().uuidString)"
+        let suite = "StatusTrioCoreTests.PowerCardSurface.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite) ?? .standard
         addTeardownBlock {
             defaults.removeTestSuite(named: suite)

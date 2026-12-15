@@ -1,24 +1,27 @@
 import Foundation
 
-/// What the status icon's centre slot draws from.
-///
-/// One explicit choice replaces the old "automatic decision tree plus a pile of
-/// override toggles" (#253): the selected source owns the slot, and a genuine
-/// network outage overrides any selection that cannot be honest about it.
+/// The exclusive content source for the shared menu bar and Dock centre slot.
 enum ConnectionCenterSource: String, CaseIterable, Identifiable, Sendable {
-    /// The plain network glyph (Wi-Fi / Ethernet).
     case network
-    /// The current Bluetooth audio device's glyph (or a picked override).
     case bluetoothDevice
-    /// The currently selected macOS input source, falling back to the network
-    /// glyph whenever a source cannot be read or drawn.
     case inputSource
-    /// The battery level numerals inside the ring. A battery-less Mac falls
-    /// back to the network glyph rather than inventing a number.
     case batteryPercentage
-    /// The charging status inside the ring (#253): the bolt or plug while on
-    /// power, the level percentage while on battery.
+    /// Fresh whole-machine watts, or battery level / a neutral placeholder.
+    case power
+    /// The battery/charging status drawn inside the ring: the level percentage
+    /// while on battery, the bolt while charging, and the plug while connected.
     case chargingStatus
+    /// A hardware-monitor reading (CPU/GPU usage, memory, temperature, fan,
+    /// network speed, volume, Wi-Fi signal or battery level) drawn as a number
+    /// in the centre. The concrete metric lives in
+    /// `SettingsStore.connectionCenterMetric`, mirroring
+    /// `bottomIndicatorSource == .metric`; the case only says "draw that metric".
+    case hardwareMetric
+    /// A user-picked glyph edited with the menu-bar icon picker. The concrete
+    /// icon lives in `SettingsStore.connectionCenterCustomIcon`; an empty pick
+    /// falls back to the network glyph so the slot is never blank.
+    case customIcon
 
     var id: Self { self }
+    var needsPowerSampling: Bool { self == .power }
 }

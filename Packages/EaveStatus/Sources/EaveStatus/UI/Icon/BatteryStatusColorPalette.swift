@@ -7,9 +7,6 @@ import AppKit
 /// renderer's non-main-actor raster path off `NSAppearance.performAsCurrentDrawingAppearance`
 /// per primitive, and lets a real appearance (including high contrast) decide
 /// the variant instead of a hard-coded aqua/darkAqua guess.
-///
-/// Eave carries no Bluetooth-icon colour selection (#275), so this palette drops
-/// that role and the per-selection `applying` variant for it.
 struct BatteryStatusColorPalette {
     /// The plain discharging baseline: the label colour, matching the renderer's
     /// `foreground` so a `.system` selection is pixel-identical to the old look.
@@ -26,6 +23,8 @@ struct BatteryStatusColorPalette {
     let lowPower: CGColor
     let highPower: CGColor
     let critical: CGColor
+    /// The middle Bluetooth glyph colour, resolved from the scene selection.
+    let bluetoothIcon: CGColor
 
     static func resolved(appearance: NSAppearance) -> Self {
         var result = Self(
@@ -35,7 +34,8 @@ struct BatteryStatusColorPalette {
             connected: CGColor(gray: 1, alpha: 1),
             lowPower: CGColor(gray: 1, alpha: 1),
             highPower: CGColor(gray: 1, alpha: 1),
-            critical: CGColor(red: 255.0 / 255.0, green: 59.0 / 255.0, blue: 48.0 / 255.0, alpha: 1)
+            critical: CGColor.redFallback,
+            bluetoothIcon: CGColor(gray: 0, alpha: 1)
         )
         appearance.performAsCurrentDrawingAppearance {
             // The discharging baseline must equal the renderer's `foreground`
@@ -49,7 +49,8 @@ struct BatteryStatusColorPalette {
                 connected: rgb(.systemGreen),
                 lowPower: rgb(.systemYellow),
                 highPower: rgb(.systemBlue),
-                critical: rgb(.systemRed)
+                critical: rgb(.systemRed),
+                bluetoothIcon: rgb(.systemBlue)
             )
         }
         return result
@@ -72,7 +73,12 @@ struct BatteryStatusColorPalette {
             connected: resolved.connected,
             lowPower: resolved.lowPower,
             highPower: resolved.highPower,
-            critical: critical
+            critical: critical,
+            bluetoothIcon: BluetoothIconColorResolver.resolve(
+                .systemBlue,
+                foreground: foreground,
+                darkAppearance: brightness >= 0.5
+            )
         )
     }
 
@@ -106,11 +112,42 @@ struct BatteryStatusColorPalette {
             connected: resolve(.connected, connected),
             lowPower: resolve(.lowPower, lowPower),
             highPower: resolve(.highPower, highPower),
-            critical: resolve(.critical, critical)
+            critical: resolve(.critical, critical),
+            bluetoothIcon: bluetoothIcon
+        )
+    }
+
+    /// Replaces the Bluetooth icon colour with the scene's own selection. Kept
+    /// separate from the battery status colours because the two settings are
+    /// independent.
+    func applying(
+        bluetoothIcon selection: BluetoothIconColorSelection,
+        foreground: CGColor,
+        darkAppearance: Bool
+    ) -> Self {
+        Self(
+            discharging: discharging,
+            dischargingIsSystem: dischargingIsSystem,
+            charging: charging,
+            connected: connected,
+            lowPower: lowPower,
+            highPower: highPower,
+            critical: critical,
+            bluetoothIcon: BluetoothIconColorResolver.resolve(
+                selection,
+                foreground: foreground,
+                darkAppearance: darkAppearance
+            )
         )
     }
 
     private static func rgb(_ color: NSColor) -> CGColor {
         color.usingColorSpace(.deviceRGB)?.cgColor ?? color.cgColor
+    }
+}
+
+private extension CGColor {
+    static var redFallback: CGColor {
+        CGColor(red: 255.0 / 255.0, green: 59.0 / 255.0, blue: 48.0 / 255.0, alpha: 1)
     }
 }

@@ -49,11 +49,8 @@ struct ChargingEffectTestModeTests {
         )
         #expect(simulated.isPresent)
         #expect(simulated.percentage == 62)
-        #expect(ChargingEffectTestMode.isAvailable(bundleIdentifier: "com.eave.app.dev.feature-charging-effects"))
-        // Eave's debug configuration ends in `.dev` instead of a `dev` path segment.
-        #expect(ChargingEffectTestMode.isAvailable(bundleIdentifier: "com.eave.app.dev"))
-        #expect(!ChargingEffectTestMode.isAvailable(bundleIdentifier: "com.eave.app"))
-        #expect(!ChargingEffectTestMode.isAvailable(bundleIdentifier: nil))
+        #expect(ChargingEffectTestMode.isAvailable(bundleIdentifier: "com.lingsmbp.StatusTrio.dev.feature-charging-effects"))
+        #expect(!ChargingEffectTestMode.isAvailable(bundleIdentifier: "com.lingsmbp.StatusTrio"))
     }
 
     @Test func testBatteryStartsAndStopsTheProductionClockWhenUnplugged() {

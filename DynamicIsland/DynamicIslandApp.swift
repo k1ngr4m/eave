@@ -18,6 +18,7 @@
 
 import AVFoundation
 import Combine
+import Darwin
 import Defaults
 import KeyboardShortcuts
 import SwiftUI
@@ -81,6 +82,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     
     // Debouncing mechanism for window size updates
     private var windowSizeUpdateWorkItem: DispatchWorkItem?
+    private var screenConfigurationWorkItem: DispatchWorkItem?
 
     // Block-based AudioTap observers, kept with their center so they can be removed by token
     private var audioTapObserverTokens: [(center: NotificationCenter, token: NSObjectProtocol)] = []
@@ -243,8 +245,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // synchronously here so it is never left frozen. (See issue #568.)
         SystemOSDManager.resumeOSDUIHelperForTermination()
 
+        // Exit cleaning mode — clean-keyboard especially, so the process can never die holding
+        // the event tap and lock the keyboard.
+        KeyboardCleaningManager.shared.stop()
+        ScreenCleaningManager.shared.stop()
+
         // Cancel any pending window size updates
         windowSizeUpdateWorkItem?.cancel()
+        screenConfigurationWorkItem?.cancel()
         NotificationCenter.default.removeObserver(self)
         networkConnectivityManager.stopMonitoring()
         MenuBarStatusManager.shared.stop()
@@ -254,6 +262,29 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Restore Lunar's native OSD if integration was active
         LunarManager.shared.appWillTerminate()
+
+        terminateLogStreamChildren()
+    }
+
+    /// The Bluetooth, system timer and Focus managers each tail the unified log
+    /// with a `/usr/bin/log stream` child that nothing stops at quit, so it
+    /// keeps running after Eave exits. End every such child we spawned.
+    private func terminateLogStreamChildren() {
+        let ownPID = getpid()
+        let capacity = proc_listchildpids(ownPID, nil, 0)
+        guard capacity > 0 else { return }
+
+        var childPIDs = [pid_t](repeating: 0, count: Int(capacity) + 8)
+        let bufferSize = Int32(childPIDs.count * MemoryLayout<pid_t>.stride)
+        let count = proc_listchildpids(ownPID, &childPIDs, bufferSize)
+        guard count > 0 else { return }
+
+        var pathBuffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        for pid in childPIDs.prefix(Int(count)) where pid > 0 {
+            guard proc_pidpath(pid, &pathBuffer, UInt32(pathBuffer.count)) > 0,
+                  String(cString: pathBuffer) == "/usr/bin/log" else { continue }
+            kill(pid, SIGTERM)
+        }
     }
     
     @objc func onScreenLocked(_: Notification) {
@@ -371,6 +402,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         window.animationBehavior = .none
         // collectionBehavior is configured in DynamicIslandWindow.init
+        window.notchViewModel = viewModel
 
         let hostingView = FirstMouseHostingView(
             rootView: ContentView()
@@ -1521,7 +1553,21 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         return false
     }
     
+    /// Opening or closing the lid, waking with displays attached or plugging one in
+    /// sends a burst of these while macOS is still rearranging the displays. The
+    /// windows are rebuilt once, after the burst, so they are not torn down and
+    /// recreated against screens that are about to move or disappear (#327).
     @objc func screenConfigurationDidChange() {
+        screenConfigurationWorkItem?.cancel()
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.applyScreenConfigurationChange()
+        }
+        screenConfigurationWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: workItem)
+    }
+
+    private func applyScreenConfigurationChange() {
+        screenConfigurationWorkItem = nil
         let currentScreens = NSScreen.screens
 
         let screensChanged =
@@ -1533,10 +1579,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         previousScreens = currentScreens
         
         if screensChanged {
-            DispatchQueue.main.async { [weak self] in
-                self?.cleanupWindows()
-                self?.adjustWindowPosition()
-            }
+            cleanupWindows()
+            adjustWindowPosition()
         }
     }
     

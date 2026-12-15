@@ -102,7 +102,7 @@ final class LowPowerModeControlSynchronizerTests: XCTestCase {
     }
 
     private func makeSuite() -> (defaults: UserDefaults, name: String) {
-        let name = "EaveStatusTests.LowPowerModeControlSynchronizer.\(UUID().uuidString)"
+        let name = "StatusTrioCoreTests.LowPowerModeControlSynchronizer.\(UUID().uuidString)"
         return (UserDefaults(suiteName: name)!, name)
     }
 

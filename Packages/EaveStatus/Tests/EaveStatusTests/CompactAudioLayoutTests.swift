@@ -23,8 +23,8 @@ final class CompactAudioLayoutTests: XCTestCase {
     func testSummaryNameFallbackAndCachedIconConsistency() {
         let named = AudioOutputDevice(id: 1, name: "Studio AirPods Pro", isCurrent: true)
         let unnamed = AudioOutputDevice(id: 1, name: nil, isCurrent: true)
-        let defaults = UserDefaults(suiteName: "EaveStatusTests.CompactAudio.Summary")!
-        defer { defaults.removeTestSuite(named: "EaveStatusTests.CompactAudio.Summary") }
+        let defaults = UserDefaults(suiteName: "StatusTrioCoreTests.CompactAudio.Summary")!
+        defer { defaults.removeTestSuite(named: "StatusTrioCoreTests.CompactAudio.Summary") }
         let localization = Localization(defaults: defaults, preferredLanguages: ["en"])
         func summary(_ liveName: String?, _ devices: [AudioOutputDevice]) -> VolumePanelState {
             AudioPanelMapper.volume(
@@ -71,7 +71,7 @@ final class CompactAudioLayoutTests: XCTestCase {
         language: AppLanguage,
         dark: Bool
     ) throws -> NSHostingView<AnyView> {
-        let suite = "EaveStatusTests.CompactAudio.\(UUID().uuidString)"
+        let suite = "StatusTrioCoreTests.CompactAudio.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removeTestSuite(named: suite) }
         let localization = Localization(defaults: defaults, preferredLanguages: [language.rawValue])
@@ -122,7 +122,7 @@ extension CompactAudioLayoutTests {
     /// A live output must keep the volume slider usable while the device list
     /// is still loading; only a genuinely absent output may show the empty hint.
     func testUnloadedOutputListKeepsTheLiveSlider() throws {
-        let suite = "EaveStatusTests.CompactAudio.Unloaded.\(UUID().uuidString)"
+        let suite = "StatusTrioCoreTests.CompactAudio.Unloaded.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removeTestSuite(named: suite) }
         let localization = Localization(defaults: defaults, preferredLanguages: ["en"])

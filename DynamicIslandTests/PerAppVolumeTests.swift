@@ -36,21 +36,23 @@ final class PerAppVolumeTests: XCTestCase {
     func testAnyAdjustmentRequiresATap() {
         XCTAssertTrue(PerAppVolumeManager.needsTap(volume: 0.5, isMuted: false))
         XCTAssertTrue(PerAppVolumeManager.needsTap(volume: 0.0, isMuted: false))
+        XCTAssertTrue(PerAppVolumeManager.needsTap(volume: 1.5, isMuted: false))
         XCTAssertTrue(PerAppVolumeManager.needsTap(volume: 1.0, isMuted: true))
     }
 
     func testOutOfRangeVolumesClampBeforeTheTapDecision() {
-        // A stored 1.4 would otherwise read as "adjusted" forever, holding a
-        // tap that applies a gain of exactly 1.
-        XCTAssertFalse(PerAppVolumeManager.needsTap(volume: 1.4, isMuted: false))
+        // Above 100% up to 200% is a valid boost that needs a tap.
+        XCTAssertTrue(PerAppVolumeManager.needsTap(volume: 1.4, isMuted: false))
+        XCTAssertTrue(PerAppVolumeManager.needsTap(volume: 3.0, isMuted: false))
         XCTAssertTrue(PerAppVolumeManager.needsTap(volume: -0.2, isMuted: false))
     }
 
     // MARK: - effectiveGain
 
     func testGainFollowsVolumeWhenUnmuted() {
-        XCTAssertEqual(PerAppVolumeManager.effectiveGain(volume: 0.25, isMuted: false), 0.25)
-        XCTAssertEqual(PerAppVolumeManager.effectiveGain(volume: 1.0, isMuted: false), 1.0)
+        XCTAssertEqual(PerAppVolumeManager.effectiveGain(volume: 0.5, isMuted: false), 0.25, accuracy: 0.0001)
+        XCTAssertEqual(PerAppVolumeManager.effectiveGain(volume: 1.0, isMuted: false), 1.0, accuracy: 0.0001)
+        XCTAssertEqual(PerAppVolumeManager.effectiveGain(volume: 2.0, isMuted: false), 4.0, accuracy: 0.0001)
     }
 
     func testMuteWinsOverTheSlider() {
@@ -59,8 +61,8 @@ final class PerAppVolumeTests: XCTestCase {
     }
 
     func testGainIsClamped() {
-        XCTAssertEqual(PerAppVolumeManager.effectiveGain(volume: 3.0, isMuted: false), 1.0)
-        XCTAssertEqual(PerAppVolumeManager.effectiveGain(volume: -1.0, isMuted: false), 0.0)
+        XCTAssertEqual(PerAppVolumeManager.effectiveGain(volume: 3.0, isMuted: false), 4.0, accuracy: 0.0001)
+        XCTAssertEqual(PerAppVolumeManager.effectiveGain(volume: -1.0, isMuted: false), 0.0, accuracy: 0.0001)
     }
 
     // MARK: - percentLabel
@@ -70,6 +72,20 @@ final class PerAppVolumeTests: XCTestCase {
         XCTAssertEqual(PerAppVolumeManager.percentLabel(0.5), "50%")
         XCTAssertEqual(PerAppVolumeManager.percentLabel(0.333), "33%")
         XCTAssertEqual(PerAppVolumeManager.percentLabel(1), "100%")
+        XCTAssertEqual(PerAppVolumeManager.percentLabel(1.5), "150%")
+        XCTAssertEqual(PerAppVolumeManager.percentLabel(2.0), "200%")
+    }
+
+    // MARK: - BoostLimiter
+
+    func testBoostLimiterKeepsPeaksWithinCeiling() {
+        var limiter = BoostLimiter()
+        var samples: [Float] = Array(repeating: 3.0, count: 64)
+        let release = BoostLimiter.release(sampleRate: 48_000)
+        samples.withUnsafeMutableBufferPointer { buffer in
+            limiter.process(buffer.baseAddress!, frames: 32, channels: 2, release: release)
+        }
+        XCTAssertTrue(samples.allSatisfy { abs($0) <= BoostLimiter.ceiling })
     }
 
     // MARK: - canonicalBundleIdentifier

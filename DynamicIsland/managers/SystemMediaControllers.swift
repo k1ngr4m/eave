@@ -768,11 +768,13 @@ final class SystemBrightnessController {
     private let minimumEmissionInterval: TimeInterval = 0.04  // ~25 fps max
 
     private init() {
-        registerExternalNotifications()
         lastEmittedBrightness = currentBrightness
     }
 
     func start() {
+        // Watch for outside brightness changes only while this app handles the
+        // brightness keys (#950).
+        registerExternalNotifications()
         if coreBrightnessClient.isAvailable {
             NSLog("✅ SystemBrightnessController: CoreBrightnessDisplayClient is available — using notification-driven detection")
         } else {
@@ -788,6 +790,7 @@ final class SystemBrightnessController {
     }
 
     func stop() {
+        removeExternalNotifications()
         onBrightnessChange = nil
         brightnessAnimationTimer?.invalidate()
         brightnessAnimationTimer = nil
@@ -1042,6 +1045,13 @@ final class SystemBrightnessController {
             }
         }
         notificationsInstalled = true
+    }
+
+    private func removeExternalNotifications() {
+        guard notificationsInstalled else { return }
+        observers.forEach { DistributedNotificationCenter.default().removeObserver($0) }
+        observers.removeAll()
+        notificationsInstalled = false
     }
 
     private func startPolling() {

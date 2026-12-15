@@ -36,76 +36,148 @@ extension SettingsStore {
             )
         }
         .combineLatest($ringStrokeStyle) { groups, style in
-            groups.appearance(ringStrokeScale: style.scale)
+            (groups, style.scale)
+        }
+        .combineLatest($wifiSymbolScale) { pair, centerScale in
+            (pair.0, pair.1, centerScale)
+        }
+        .combineLatest(
+            Publishers.CombineLatest4(
+                $outerRingContent,
+                $airPodsRingUsesDualRing,
+                $showsAirPodsTopSymbolInRing,
+                $airPodsRingFallback
+            )
+            .combineLatest(
+                Publishers.CombineLatest($hardwareRingConfiguration, $hardwareTemperatureMonitoringEnabled)
+            ) { ring, hardware in
+                // Keep the stored selection intact so re-enabling temperature
+                // restores it. Only the effective rendering/demand projection
+                // falls back to usage while monitoring is off.
+                let effectiveRing = hardware.1
+                    ? hardware.0
+                    : hardware.0.replacingUnavailableTemperatures()
+                return (ring.0, ring.1, ring.2, ring.3, effectiveRing)
+            }
+            .combineLatest(
+                Publishers.CombineLatest3($hardwareMonitorMetricColors, $hardwareDownloadCapMbps, $hardwareUploadCapMbps)
+            ) { ring, extras in
+                (ring.0, ring.1, ring.2, ring.3, ring.4, extras.0, extras.1, extras.2)
+            }
+            .combineLatest(
+                Publishers.CombineLatest3($airPodsLeftArcColor, $airPodsRightArcColor, $airPodsSingleArcColor)
+            ) { ring, colors in
+                (ring.0, ring.1, ring.2, ring.3, ring.4, ring.5, ring.6, ring.7,
+                 colors.0, colors.1, colors.2)
+            }
+        ) { triple, ring in
+            var appearance = triple.0.appearance(ringStrokeScale: triple.1, centerScale: triple.2)
+            appearance.outerRingContent = ring.0
+            appearance.airPodsRingUsesDualRing = ring.1
+            appearance.showsAirPodsTopSymbolInRing = ring.2
+            appearance.airPodsRingFallback = ring.3
+            appearance.hardwareRingConfiguration = ring.4
+            appearance.hardwareMetricColors = ring.5
+            appearance.hardwareDownloadCapMbps = ring.6
+            appearance.hardwareUploadCapMbps = ring.7
+            appearance.airPodsLeftArcColor = ring.8
+            appearance.airPodsRightArcColor = ring.9
+            appearance.airPodsSingleArcColor = ring.10
+            return appearance
+        }
+        .combineLatest($ringShape) { appearance, shape in
+            var updated = appearance
+            updated.iconShape = shape
+            return updated
         }
         .removeDuplicates()
         .eraseToAnyPublisher()
     }
 
     private var batteryInputsPublisher: AnyPublisher<BatteryAppearanceInputs, Never> {
-        Publishers.CombineLatest4(
-            Publishers.CombineLatest4(
-                $batteryOnBatteryMarker,
-                $batteryChargingMarker,
-                $batteryConnectedMarker,
-                $batteryNoBatteryMarker
-            ),
-            Publishers.CombineLatest4(
-                $usesBatteryStatusColors,
-                $batteryCriticalThreshold,
-                $batterySymbolScale,
-                anyChargingEffectPublisher
-            ),
-            Publishers.CombineLatest($showsChargingBoltHeartbeat, $monochromeChargingRing),
-            Publishers.CombineLatest3($batteryStatusColors, $batteryFullThreshold, $batterySplitGapProgress)
+        let states = Publishers.CombineLatest4(
+            $batteryOnBatteryMarker,
+            $batteryChargingMarker,
+            $batteryConnectedMarker,
+            $batteryNoBatteryMarker
         )
-        .map { markers, colors, switches, thresholdInputs in
-            BatteryAppearanceInputs(
-                onBatteryMarker: markers.0,
-                chargingMarker: markers.1,
-                connectedMarker: markers.2,
-                noBatteryMarker: markers.3,
-                usesStatusColors: colors.0,
-                criticalThreshold: colors.1,
-                textScale: colors.2 * BatteryIconOptions.defaultTextScale,
-                showsChargingEffect: colors.3,
-                showsChargingBoltHeartbeat: switches.0,
-                monochromeChargingRing: switches.1,
-                batteryStatusColors: thresholdInputs.0,
-                fullThreshold: Self.clampedBatteryFullThreshold(thresholdInputs.1),
-                splitGapProgress: thresholdInputs.2
-            )
-        }
-        .eraseToAnyPublisher()
-    }
-
-    /// The shared scene carries the charging effect when either surface can
-    /// animate it. Upstream splits the switch per surface (menu bar and Dock);
-    /// each renderer removes the effect again for a surface switched off.
-    private var anyChargingEffectPublisher: AnyPublisher<Bool, Never> {
-        $showsMenuBarChargingEffect
-            .combineLatest($showsDockChargingEffect)
-            .map { $0 || $1 }
+        let appearance = Publishers.CombineLatest4(
+            $usesBatteryStatusColors,
+            $batteryCriticalThreshold,
+            $batterySymbolScale,
+            $showsChargingBoltHeartbeat
+        )
+        let effects = Publishers.CombineLatest3(
+            $showsMenuBarChargingEffect,
+            $showsDockChargingEffect,
+            $batterySplitGapProgress
+        )
+        return states
+            .combineLatest(appearance)
+            .combineLatest(effects)
+            .map { pair, effects -> BatteryAppearanceInputs in
+                let state = pair.0
+                let appearanceInputs = pair.1
+                return BatteryAppearanceInputs(
+                    onBatteryMarker: state.0,
+                    chargingMarker: state.1,
+                    connectedMarker: state.2,
+                    noBatteryMarker: state.3,
+                    usesStatusColors: appearanceInputs.0,
+                    criticalThreshold: appearanceInputs.1,
+                    symbolScale: appearanceInputs.2,
+                    showsChargingEffect: effects.0 || effects.1,
+                    showsChargingBoltHeartbeat: appearanceInputs.3,
+                    splitGapProgress: effects.2,
+                    fullThreshold: Self.defaultBatteryFullThreshold,
+                    batteryStatusColors: .standard,
+                    monochromeChargingRing: nil
+                )
+            }
+            .combineLatest($batteryFullThreshold) { inputs, fullThreshold in
+                var updated = inputs
+                updated.fullThreshold = fullThreshold
+                return updated
+            }
+            .combineLatest($batteryStatusColors) { inputs, colors in
+                var updated = inputs
+                updated.batteryStatusColors = colors
+                return updated
+            }
+            .combineLatest($monochromeChargingRing) { inputs, monochromeCharging in
+                var updated = inputs
+                updated.monochromeChargingRing = monochromeCharging
+                return updated
+            }
             .eraseToAnyPublisher()
     }
 
     private var connectionOptionsPublisher: AnyPublisher<ConnectionIconOptions, Never> {
-        Publishers.CombineLatest4(
-            $showsWiFiIconForEthernet,
-            $showsWiFiIconForHotspot,
-            $showsWiFiIconForTemporaryConnection,
-            $showsWiFiIconForInternetSharing
+        Publishers.CombineLatest(
+            Publishers.CombineLatest4(
+                $showsWiFiIconForEthernet,
+                $showsWiFiIconForHotspot,
+                $showsWiFiIconForTemporaryConnection,
+                $showsWiFiIconForInternetSharing
+            ),
+            Publishers.CombineLatest4(
+                $connectionCenterSource,
+                $prioritizesNetworkErrors,
+                $connectionCenterMetric,
+                $connectionCenterCustomIcon
+            )
         )
-        .combineLatest($connectionCenterSource, $prioritizesNetworkErrors, $wifiSymbolScale) {
-            values, centerSource, prioritizesNetworkErrors, wifiScale in
+        .map { pair in
             ConnectionIconOptions(
-                showsWiFiIconForEthernet: values.0,
-                showsWiFiIconForHotspot: values.1,
-                showsWiFiIconForTemporaryConnection: values.2,
-                showsWiFiIconForInternetSharing: values.3,
-                centerSource: centerSource,
-                prioritizesNetworkErrors: prioritizesNetworkErrors,
-                wifiScale: wifiScale
+                showsWiFiIconForEthernet: pair.0.0,
+                showsWiFiIconForHotspot: pair.0.1,
+                showsWiFiIconForTemporaryConnection: pair.0.2,
+                showsWiFiIconForInternetSharing: pair.0.3,
+                centerSource: pair.1.0,
+                centerMetric: pair.1.2,
+                centerCustomIcon: pair.1.3,
+                prioritizesNetworkErrors: pair.1.1,
+                wifiScale: 1.0
             )
         }
         .removeDuplicates()
@@ -114,21 +186,26 @@ extension SettingsStore {
 
     private var bluetoothOptionsPublisher: AnyPublisher<BluetoothAudioIconOptions, Never> {
         Publishers.CombineLatest4(
+            $bluetoothIconColor,
             $usesBluetoothAudioVolumeColor,
-            // Upstream unified the middle-icon size: the Bluetooth glyph shares
-            // the Wi-Fi glyph's scale (`bluetoothSymbolScale` is an alias).
-            $wifiSymbolScale,
             $bluetoothNetworkIconSymbolName,
-            $bluetoothAudioIconChoiceRawValue
+            $bluetoothVolumeColor
         )
-        .map { usesVolumeColor, symbolScale, symbolOverride, choiceRawValue in
-            BluetoothAudioIconOptions(
-                usesVolumeColor: usesVolumeColor,
-                symbolScale: symbolScale,
-                networkIconSymbolOverride: symbolOverride,
-                iconChoice: BluetoothAudioIconChoice.persisted(choiceRawValue) { symbol in
-                    NSImage(systemSymbolName: symbol, accessibilityDescription: nil) != nil
+        .combineLatest($bluetoothAudioIconChoiceRawValue) { values, choiceRawValue in
+            let volumeColorRole: IconColorRole? = {
+                switch values.3 {
+                case .automatic: return nil
+                case let .custom(color): return .custom(color)
                 }
+            }()
+            return BluetoothAudioIconOptions(
+                iconColor: values.0,
+                usesVolumeColor: values.1,
+                networkIconSymbolOverride: values.2,
+                iconChoice: BluetoothAudioIconChoice.persisted(choiceRawValue) { symbol in
+                    SymbolFallback.isAvailable(symbol)
+                },
+                volumeColorRole: volumeColorRole
             )
         }
         .removeDuplicates()
@@ -145,13 +222,13 @@ private struct BatteryAppearanceInputs {
     var noBatteryMarker: BatteryTopMarker
     var usesStatusColors: Bool
     var criticalThreshold: Double
-    var textScale: Double
+    var symbolScale: Double
     var showsChargingEffect: Bool
     var showsChargingBoltHeartbeat: Bool
-    var monochromeChargingRing: Bool?
-    var batteryStatusColors: BatteryStatusColors
-    var fullThreshold: Double
     var splitGapProgress: Bool
+    var fullThreshold: Double
+    var batteryStatusColors: BatteryStatusColors
+    var monochromeChargingRing: Bool?
 
     func options(ringStrokeScale: Double) -> BatteryIconOptions {
         BatteryIconOptions(
@@ -161,7 +238,7 @@ private struct BatteryAppearanceInputs {
             usesStatusColors: usesStatusColors,
             criticalThreshold: Int(criticalThreshold.rounded()),
             fullThreshold: Int(fullThreshold.rounded()),
-            textScale: textScale,
+            textScale: symbolScale * BatteryIconOptions.defaultTextScale,
             ringStrokeScale: ringStrokeScale,
             batteryStatusColors: batteryStatusColors,
             onBatteryMarker: onBatteryMarker,
@@ -181,16 +258,34 @@ private struct IconAppearanceGroups {
     var volumeDisplayStyle: VolumeDisplayStyle
     var iconSize: Double
 
-    func appearance(ringStrokeScale: Double) -> StatusIconAppearance {
-        StatusIconAppearance(
+    func appearance(ringStrokeScale: Double, centerScale: Double) -> StatusIconAppearance {
+        let scaledConnection = ConnectionIconOptions(
+            showsWiFiIconForEthernet: connection.showsWiFiIconForEthernet,
+            showsWiFiIconForHotspot: connection.showsWiFiIconForHotspot,
+            showsWiFiIconForTemporaryConnection: connection.showsWiFiIconForTemporaryConnection,
+            showsWiFiIconForInternetSharing: connection.showsWiFiIconForInternetSharing,
+            centerSource: connection.centerSource,
+            centerMetric: connection.centerMetric,
+            centerCustomIcon: connection.centerCustomIcon,
+            prioritizesNetworkErrors: connection.prioritizesNetworkErrors,
+            wifiScale: centerScale
+        )
+        let scaledBluetooth = BluetoothAudioIconOptions(
+            iconColor: bluetooth.iconColor,
+            usesVolumeColor: bluetooth.usesVolumeColor,
+            symbolScale: centerScale,
+            networkIconSymbolOverride: bluetooth.networkIconSymbolOverride,
+            iconChoice: bluetooth.iconChoice
+        )
+        return StatusIconAppearance(
             iconSize: iconSize,
             batteryOptions: battery.options(ringStrokeScale: ringStrokeScale),
-            connectionOptions: connection,
+            connectionOptions: scaledConnection,
             volumeOptions: VolumeIconOptions(
                 displayStyle: volumeDisplayStyle,
                 ringStrokeScale: ringStrokeScale
             ),
-            bluetoothAudioOptions: bluetooth
+            bluetoothAudioOptions: scaledBluetooth
         )
     }
 }

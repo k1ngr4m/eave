@@ -165,7 +165,7 @@ final class WiredLinkPresentationTests: XCTestCase {
     }
 
     private func makeLocalization() -> Localization {
-        let name = "EaveStatusTests.WiredLinkPresentation.\(UUID().uuidString)"
+        let name = "StatusTrioCoreTests.WiredLinkPresentation.\(UUID().uuidString)"
         addTeardownBlock { TestUserDefaults.removeSuite(named: name) }
         let defaults = UserDefaults(suiteName: name) ?? .standard
         return Localization(defaults: defaults, preferredLanguages: ["en"])

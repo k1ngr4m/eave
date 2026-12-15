@@ -217,7 +217,7 @@ final class LocalizationTests: XCTestCase {
     }
 
     func testNaturalScrollingDescriptionMentionsThirdPartyScrollApps() throws {
-        let requiredMentions = ["MOS", "Scroll Reverser", "LinearMouse", "Eave"]
+        let requiredMentions = ["MOS", "Scroll Reverser", "LinearMouse", "Status Trio"]
         let requiredGuidance: [AppLanguage: (scope: String, remedy: String)] = [
             .english: ("after turning this on", "exception/ignore list"),
             .simplifiedChinese: ("如果开启后", "例外/忽略列表"),
@@ -460,6 +460,88 @@ final class LocalizationTests: XCTestCase {
         }
     }
 
+    /// The ring-instance page and the menu-bar instance editor it opens use a
+    /// batch of new copy plus the shared editor labels those pages show. Guard
+    /// that batch in every non-English language: a value identical to English
+    /// means the new page still renders English.
+    ///
+    /// The check is scoped to the feature's keys on purpose. A global
+    /// "must differ from English" rule would flag proper nouns and loanwords;
+    /// the two per-language exceptions below are words that are genuinely
+    /// spelled the same in both languages, not missing translations.
+    func testIconInstanceCopyIsLocalizedInEveryNonEnglishLanguage() throws {
+        let keys: [LocalizationKey] = [
+            .commonSave,
+            .menuBarEditorDelete,
+            .menuBarEditorDuplicate,
+            .menuBarEditorName,
+            .menuBarEditorUntitled,
+            .menuBarEditorImportRingHint,
+            .menuBarEditorInstances,
+            .menuBarEditorAddOrSelect,
+            .menuBarEditorInstanceLimit,
+            .menuBarEditorImportInstance,
+            .menuBarEditorImportFailed,
+            .menuBarEditorImported,
+            .menuBarEditorExportInstance,
+            .menuBarEditorExportFailed,
+            .menuBarEditorClick,
+            .menuBarEditorHover,
+            .menuBarEditorNone,
+            .menuBarEditorSameAsMain,
+            .menuBarEditorSummaryPanel,
+            .menuBarEditorAppSettings,
+            .menuBarEditorActivityMonitor,
+            .menuBarEditorWifiSettings,
+            .settingsAppIconAddRing,
+            .settingsAppIconLimit,
+            .settingsAppIconListTitle,
+            .settingsAppIconMainIcon,
+            .settingsAppIconRename,
+            .settingsAppIconRenameDescription,
+            .settingsAppIconRingName,
+            .settingsAppIconRowDisabled,
+            .settingsAppIconRowMenu,
+            .settingsAppIconSharedAppearanceHint,
+            .settingsAppIconSegmentArc,
+            .settingsAppIconSegmentAppearance,
+            .settingsAppIconSegmentInteraction,
+            .settingsAppIconSegmentMiddle,
+            .settingsAppIconSegmentBottom
+        ]
+
+        // Words that are legitimately identical in the two languages.
+        let allowedIdentical: [AppLanguage: Set<String>] = [
+            .german: [
+                "menubar.editor.name",      // German "Name" is the same noun.
+                "settings.appIcon.ringName" // "Ring %d" is also the German word.
+            ],
+            .french: [
+                "menubar.editor.instances",            // French "Instances" is the same noun.
+                "settings.appIcon.segment.arc",        // French "Arc" is the same noun.
+                "settings.appIcon.segment.interaction" // French "Interaction" is the same noun.
+            ]
+        ]
+
+        let english = try XCTUnwrap(Localization.resourceBundle(for: .english))
+        for language in AppLanguage.allCases where language != .english {
+            let bundle = try XCTUnwrap(Localization.resourceBundle(for: language))
+            for key in keys {
+                let value = bundle.localizedString(forKey: key.rawValue, value: nil, table: nil)
+                XCTAssertFalse(value.isEmpty, "\(language.rawValue) missing \(key.rawValue)")
+                if allowedIdentical[language]?.contains(key.rawValue) == true {
+                    continue
+                }
+                let englishValue = english.localizedString(forKey: key.rawValue, value: nil, table: nil)
+                XCTAssertNotEqual(
+                    value,
+                    englishValue,
+                    "\(language.rawValue) still falls back to English for \(key.rawValue)"
+                )
+            }
+        }
+    }
+
     private func placeholderCount(in value: String) -> Int {
         let pattern = #"%(?:\d+\$)?[-+#0 ]*\d*(?:\.\d+)?[d@%]"#
         let regex = try! NSRegularExpression(pattern: pattern)
@@ -469,7 +551,7 @@ final class LocalizationTests: XCTestCase {
     }
 
     private func makeSuite() -> (defaults: UserDefaults, name: String) {
-        let name = "EaveStatusTests.Localization.\(UUID().uuidString)"
+        let name = "StatusTrioCoreTests.Localization.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!
         defaults.removeTestSuite(named: name)
         return (defaults, name)

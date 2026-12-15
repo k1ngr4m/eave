@@ -201,7 +201,7 @@ final class BluetoothDeviceListLayoutTests: XCTestCase {
         batteryLevels: [String: BluetoothBatteryLevel],
         mobileMetadataByDeviceID: [String: MobileBatterySnapshot] = [:]
     ) throws -> NSHostingView<AnyView> {
-        let suite = "EaveStatusTests.BluetoothDeviceList.\(UUID().uuidString)"
+        let suite = "StatusTrioCoreTests.BluetoothDeviceList.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let localization = Localization(defaults: defaults, preferredLanguages: ["en"])
 

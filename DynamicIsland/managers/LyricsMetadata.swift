@@ -278,6 +278,11 @@ struct LyricsResolution {
         }
     }
 
+    /// Whether any line carries its own word timing.
+    var hasWordTiming: Bool {
+        lines.contains { $0.words != nil }
+    }
+
     static func lrclib(_ result: [String: Any]) -> LyricsResolution {
         let candidateID = (result["id"] as? Int).map { "lrclib-\($0)" }
         if result["instrumental"] as? Bool == true {
@@ -298,7 +303,8 @@ struct LyricsResolution {
 enum LyricsProviderFallback {
     static func resolve(
         primary: () async throws -> LyricsResolution,
-        fallback: () async throws -> LyricsResolution
+        fallback: () async throws -> LyricsResolution,
+        prefersWordTiming: Bool = false
     ) async -> LyricsResolution {
         let primaryResult: LyricsResolution
         do {
@@ -307,7 +313,16 @@ enum LyricsProviderFallback {
             print("Failed to fetch lyrics: \(error)")
             primaryResult = LyricsResolution()
         }
-        guard !Task.isCancelled, primaryResult.availability == .unavailable else {
+        guard !Task.isCancelled else { return primaryResult }
+
+        if prefersWordTiming, primaryResult.availability == .timed, !primaryResult.hasWordTiming {
+            if let secondary = try? await fallback(), secondary.hasWordTiming {
+                return secondary
+            }
+            return primaryResult
+        }
+
+        guard primaryResult.availability == .unavailable else {
             return primaryResult
         }
         do {

@@ -4,7 +4,7 @@ import XCTest
 @MainActor
 final class BrightnessBackendAutomaticTests: XCTestCase {
     private func makeSuite() -> (name: String, defaults: UserDefaults) {
-        let name = "EaveBrightnessAutomaticTests-\(UUID().uuidString)"
+        let name = "StatusTrioBrightnessAutomaticTests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!
         defaults.removePersistentDomain(forName: name)
         return (name, defaults)

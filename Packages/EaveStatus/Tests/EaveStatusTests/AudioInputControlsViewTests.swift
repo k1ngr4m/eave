@@ -5,7 +5,7 @@ import XCTest
 final class AudioInputControlsViewTests: XCTestCase {
     func testUnreadableGainKeepsDisabledSliderWithUnavailableVisualAndAccessibilityState() throws {
         let sourceURL = packageRoot
-            .appendingPathComponent("Sources/EaveStatus/UI/AudioInputControlsView.swift")
+            .appendingPathComponent("Sources/StatusTrioCore/UI/AudioInputControlsView.swift")
         let source = try String(contentsOf: sourceURL, encoding: .utf8)
         let controlsStart = try XCTUnwrap(source.range(of: "private var controls: some View {"))
         let controlsEnd = try XCTUnwrap(source.range(of: "    @ViewBuilder\n    private var muteIcon"))
@@ -24,7 +24,7 @@ final class AudioInputControlsViewTests: XCTestCase {
 
     func testNoDeviceStateReplacesSliderWithEmptyHintAndDropsSquareBackground() throws {
         let sourceURL = packageRoot
-            .appendingPathComponent("Sources/EaveStatus/UI/AudioInputControlsView.swift")
+            .appendingPathComponent("Sources/StatusTrioCore/UI/AudioInputControlsView.swift")
         let source = try String(contentsOf: sourceURL, encoding: .utf8)
         let controlsStart = try XCTUnwrap(source.range(of: "private var controls: some View {"))
         let controlsEnd = try XCTUnwrap(source.range(of: "    @ViewBuilder\n    private var muteIcon"))
@@ -44,7 +44,7 @@ final class AudioInputControlsViewTests: XCTestCase {
 
     func testSliderAccessibilityValueUsesReadbackAwareDraftPresentation() throws {
         let sourceURL = packageRoot
-            .appendingPathComponent("Sources/EaveStatus/UI/AudioInputControlsView.swift")
+            .appendingPathComponent("Sources/StatusTrioCore/UI/AudioInputControlsView.swift")
         let source = try String(contentsOf: sourceURL, encoding: .utf8)
         let valueStart = try XCTUnwrap(source.range(of: "private var sliderAccessibilityValue: String {"))
         let valueEnd = try XCTUnwrap(source.range(of: "    var body: some View {", range: valueStart.upperBound..<source.endIndex))
@@ -61,7 +61,7 @@ final class AudioInputControlsViewTests: XCTestCase {
     /// loaded; only an absent input may replace it with the empty hint.
     @MainActor
     func testUnloadedInputListKeepsTheLiveSlider() throws {
-        let suite = "EaveStatusTests.AudioInput.Unloaded.\(UUID().uuidString)"
+        let suite = "StatusTrioCoreTests.AudioInput.Unloaded.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removeTestSuite(named: suite) }
         let localization = Localization(defaults: defaults, preferredLanguages: ["en"])
@@ -94,7 +94,7 @@ final class AudioInputControlsViewTests: XCTestCase {
 
     func testEmptyInputStateRequiresAnAbsentUsableInput() throws {
         let sourceURL = packageRoot
-            .appendingPathComponent("Sources/EaveStatus/UI/AudioInputControlsView.swift")
+            .appendingPathComponent("Sources/StatusTrioCore/UI/AudioInputControlsView.swift")
         let source = try String(contentsOf: sourceURL, encoding: .utf8)
         let start = try XCTUnwrap(source.range(of: "private var hasNoInputDevices: Bool {"))
         let end = try XCTUnwrap(source.range(of: "private var settingsButton", range: start.upperBound..<source.endIndex))

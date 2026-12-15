@@ -1,4 +1,8 @@
+import Foundation
+
 enum IconColorRole: Equatable, Hashable, Sendable {
+    static let inactiveTrackOpacity = 0.22
+
     case primary
     /// Plain battery discharge, not connected to power (#357). Resolves to the
     /// user-chosen discharging colour; `.system` keeps the label colour.
@@ -6,16 +10,15 @@ enum IconColorRole: Equatable, Hashable, Sendable {
     case inactive
     case critical
     case lowPower
-    /// The system is in High Power Mode (#235): a distinct, higher-priority
-    /// blue that wins over the charging colour.
+    /// High Power Mode ring colour (#235).
     case highPower
     case powered
     /// Connected to power without charging (#389). Resolves to the user-chosen
     /// connected colour; `.system` keeps the same green baseline as `powered`.
     case connected
+    /// The volume footer's Bluetooth tint.
     case bluetooth
-    /// A user-picked colour for a hardware ring or indicator. Resolves to the
-    /// colour itself on every surface, so the same value reads identically in
-    /// the menu bar, the Dock and the panel.
     case custom(IconRGBA)
+    /// The middle Bluetooth glyph, which may carry a user-chosen colour (#275).
+    case bluetoothIcon
 }

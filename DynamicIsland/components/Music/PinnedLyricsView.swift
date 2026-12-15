@@ -51,6 +51,19 @@ struct PinnedLyricsModifier: ViewModifier {
         let slots = PinnedLyricsContextRows.slots(lines: musicManager.syncedLyrics,
             duration: musicManager.songDuration, currentIndex: musicManager.currentLyricIndex,
             context: context)
+        let currentText = slots.first { $0.isCurrent }?.text ?? ""
+        let currentPieces = LyricSweepPieces.timed(
+            lineAt: musicManager.currentLyricIndex,
+            in: musicManager.syncedLyrics,
+            duration: musicManager.songDuration,
+            showing: currentText
+        )
+        let currentTrack = LyricSweepTrack(
+            pieces: currentPieces,
+            text: currentText,
+            fontSize: fontSize,
+            weight: .medium
+        )
         return TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !musicManager.isPlaying)) { timeline in
             VStack(spacing: 0) {
                 ForEach(slots.indices, id: \.self) { index in
@@ -61,7 +74,11 @@ struct PinnedLyricsModifier: ViewModifier {
                         .truncationMode(.tail)
                         .contentTransition(.opacity)
                         .lyricSweep(
-                            progress: musicManager.currentLyricSweepProgress(at: timeline.date),
+                            progress: LyricSweepTrack.progress(
+                                slot.isCurrent ? currentTrack : nil,
+                                pieces: slot.isCurrent ? currentPieces : nil,
+                                at: musicManager.currentLyricSweepProgress(at: timeline.date)
+                            ),
                             isCurrent: slot.isCurrent,
                             sung: Color.primary,
                             unsung: tint.opacity(0.55),

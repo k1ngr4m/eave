@@ -102,7 +102,7 @@ final class LinkDetailPresentationTests: XCTestCase {
     }
 
     private func makeLocalization() -> Localization {
-        let name = "EaveStatusTests.LinkDetailPresentation.\(UUID().uuidString)"
+        let name = "StatusTrioCoreTests.LinkDetailPresentation.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name) ?? .standard
         return Localization(defaults: defaults, preferredLanguages: ["en"])
     }

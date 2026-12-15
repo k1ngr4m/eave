@@ -71,7 +71,7 @@ final class InputSourcePanelLayoutTests: VisibleUITestCase {
     }
 
     private func makeLocalization() -> Localization {
-        let suiteName = "EaveStatusTests.InputSourcePanelLayout.\(UUID().uuidString)"
+        let suiteName = "StatusTrioCoreTests.InputSourcePanelLayout.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName) ?? .standard
         defaults.removeTestSuite(named: suiteName)
         addTeardownBlock { TestUserDefaults.removeSuite(named: suiteName) }

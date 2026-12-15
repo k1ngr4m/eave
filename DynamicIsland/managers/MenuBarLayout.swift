@@ -26,11 +26,22 @@ import Combine
 final class MenuBarLayout: ObservableObject {
     static let shared = MenuBarLayout()
 
-    /// Right edge of the last menu of the frontmost app, in screen coordinates.
-    /// `nil` when it cannot be known -- no accessibility permission, an app that
-    /// exposes no menu bar, or a process that did not answer in time. Callers
-    /// treat that as "no constraint" rather than guessing.
-    @Published private(set) var appMenusRightEdge: CGFloat?
+    /// The frontmost app's menus on the screen where they were measured.
+    struct MeasuredMenuBar: Equatable {
+        let rightEdge: CGFloat
+        let origin: CGPoint
+
+        func rightEdge(onScreen screenFrame: CGRect, primaryScreenMaxY: CGFloat) -> CGFloat? {
+            let cocoaPoint = CGPoint(x: origin.x + 1, y: primaryScreenMaxY - origin.y - 1)
+            return screenFrame.contains(cocoaPoint) ? rightEdge : nil
+        }
+    }
+
+    @Published private(set) var measuredMenuBar: MeasuredMenuBar?
+
+    var appMenusRightEdge: CGFloat? {
+        measuredMenuBar?.rightEdge
+    }
 
     /// Menus change with the frontmost app, and within an app as its windows
     /// change, so a slow poll backs up the activation notice. It runs only
@@ -103,17 +114,17 @@ final class MenuBarLayout: ObservableObject {
         }
         pollTimer?.invalidate()
         pollTimer = nil
-        appMenusRightEdge = nil
+        measuredMenuBar = nil
     }
 
     func refresh() {
         guard !inFlight else { return }
         guard AXIsProcessTrusted() else {
-            appMenusRightEdge = nil
+            measuredMenuBar = nil
             return
         }
         guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else {
-            appMenusRightEdge = nil
+            measuredMenuBar = nil
             return
         }
 
@@ -121,11 +132,11 @@ final class MenuBarLayout: ObservableObject {
         // stopped answering would otherwise take the notch's UI down with it.
         inFlight = true
         Task.detached(priority: .utility) {
-            let edge = Self.menusRightEdge(pid: pid)
+            let measured = Self.measureMenuBar(pid: pid)
             await MainActor.run {
                 self.inFlight = false
                 guard self.trackers > 0 else { return }
-                if self.appMenusRightEdge != edge { self.appMenusRightEdge = edge }
+                if self.measuredMenuBar != measured { self.measuredMenuBar = measured }
             }
         }
     }
@@ -141,13 +152,27 @@ final class MenuBarLayout: ObservableObject {
     /// own, or a hung app would still block on the ones that inherited nothing.
     nonisolated private static let elementTimeout: Float = 0.25
 
-    /// The right edge of the last menu, or `nil` if the menu bar cannot be read.
-    nonisolated private static func menusRightEdge(pid: pid_t) -> CGFloat? {
+    nonisolated private static func isFullScreen(_ app: AXUIElement) -> Bool {
+        var windowValue: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &windowValue) == .success,
+              let windowValue, CFGetTypeID(windowValue) == AXUIElementGetTypeID()
+        else { return false }
+        let window = unsafeBitCast(windowValue, to: AXUIElement.self)
+        AXUIElementSetMessagingTimeout(window, elementTimeout)
+        var fullScreenValue: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(window, "AXFullScreen" as CFString, &fullScreenValue) == .success
+        else { return false }
+        return (fullScreenValue as? Bool) ?? false
+    }
+
+    /// The frontmost app's menus and display origin, or `nil` when fullscreen or unreadable.
+    nonisolated private static func measureMenuBar(pid: pid_t) -> MeasuredMenuBar? {
         let startedAt = Date()
         let app = AXUIElementCreateApplication(pid)
-        // A hung app must not hold this up; the measurement is an optimisation,
-        // never something worth waiting on.
         AXUIElementSetMessagingTimeout(app, elementTimeout)
+
+        // Fullscreen hides the menu bar, even though AX still reports old item frames (#942).
+        guard !isFullScreen(app) else { return nil }
 
         var menuBarValue: CFTypeRef?
         guard AXUIElementCopyAttributeValue(app, kAXMenuBarAttribute as CFString, &menuBarValue) == .success,
@@ -162,10 +187,8 @@ final class MenuBarLayout: ObservableObject {
         else { return nil }
 
         var rightEdge: CGFloat?
+        var firstOrigin: CGPoint?
         for item in items {
-            // Whatever has been measured so far is still usable; a scan that has
-            // run long is one where the app is not answering, and waiting out
-            // every remaining item only delays the next attempt.
             guard Date().timeIntervalSince(startedAt) < scanDeadline else { break }
             AXUIElementSetMessagingTimeout(item, elementTimeout)
 
@@ -178,11 +201,14 @@ final class MenuBarLayout: ObservableObject {
             var origin = CGPoint.zero
             var size = CGSize.zero
             guard AXValueGetValue(positionValue as! AXValue, .cgPoint, &origin),
-                  AXValueGetValue(sizeValue as! AXValue, .cgSize, &size)
+                  AXValueGetValue(sizeValue as! AXValue, .cgSize, &size),
+                  size.width > 0
             else { continue }
 
+            if firstOrigin == nil { firstOrigin = origin }
             rightEdge = max(rightEdge ?? 0, origin.x + size.width)
         }
-        return rightEdge
+        guard let rightEdge, let firstOrigin else { return nil }
+        return MeasuredMenuBar(rightEdge: rightEdge, origin: firstOrigin)
     }
 }

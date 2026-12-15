@@ -3,10 +3,14 @@ import XCTest
 @testable import EaveStatus
 
 final class LocationUsageDescriptionTests: XCTestCase {
+    func testAppDeclaresBothNativeMacAndWhenInUseLocationPurposes() throws {
+        try assertLocationPurposes(in: root.appendingPathComponent("Support/Info.plist"))
+    }
+
     func testEveryLanguageLocalizesBothLocationPurposes() throws {
         for language in AppLanguage.allCases {
             try assertLocationPurposes(in: root.appendingPathComponent(
-                "Sources/EaveStatus/Resources/\(language.rawValue).lproj/InfoPlist.strings"
+                "Sources/StatusTrioCore/Resources/\(language.rawValue).lproj/InfoPlist.strings"
             ))
         }
     }

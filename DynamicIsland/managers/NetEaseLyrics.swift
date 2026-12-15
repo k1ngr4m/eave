@@ -119,11 +119,8 @@ enum NetEaseLyrics {
     }
 
     static func lyricURL(songID: Int) -> URL? {
-        // `lv=-1` asks for the current line-synced lyrics; a positive value is
-        // taken as a version the client already holds and can come back with
-        // an empty body. Leaving `kv` and `tv` out keeps the karaoke and
-        // translated variants out of the response, since only the LRC is shown.
-        URL(string: "https://music.163.com/api/song/lyric?id=\(songID)&lv=-1")
+        // `lv=-1` asks for line-synced lyrics and `yv=-1` for word-by-word ("yrc").
+        URL(string: "https://music.163.com/api/song/lyric/v1?id=\(songID)&lv=-1&yv=-1")
     }
 
     // MARK: - Responses
@@ -149,7 +146,24 @@ enum NetEaseLyrics {
            json["nolyric"] as? Bool == true {
             return LyricsResolution(instrumental: true, candidateID: candidateID)
         }
+        // Word timing when NetEase has it, line timing otherwise.
+        if let yrc = parseWordLyricResponse(data) {
+            let resolution = LyricsResolution(lines: YRCParser.parse(yrc), candidateID: candidateID)
+            if resolution.availability != .unavailable { return resolution }
+        }
         return LyricsResolution(lines: parseLyricResponse(data).map(LRCParser.parse) ?? [], candidateID: candidateID)
+    }
+
+    /// The word-by-word body, or nil when NetEase says there is none.
+    static func parseWordLyricResponse(_ data: Data) -> String? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              json["nolyric"] as? Bool != true, json["uncollected"] as? Bool != true,
+              let yrc = json["yrc"] as? [String: Any],
+              let lyric = yrc["lyric"] as? String
+        else { return nil }
+
+        let trimmed = lyric.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     /// The LRC body, or nil when NetEase says there is none. The text is

@@ -42,7 +42,7 @@ final class AutoLowPowerThresholdMigrationTests: XCTestCase {
     }
 
     private func makeDefaults() -> UserDefaults {
-        let name = "EaveStatusTests.AutoLowPowerThreshold.\(UUID().uuidString)"
+        let name = "StatusTrioCoreTests.AutoLowPowerThreshold.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: name) else {
             fatalError("could not create isolated user defaults suite")
         }

@@ -245,9 +245,7 @@ final class StatusPanelDemandTests: XCTestCase {
 
         let closedBatteryDetails = panel.batteryDetails
         let closedWiFiDetails = panel.wifiDetails
-        // Eave: the collector also feeds the summary row while the popover is
-        // up, so what stays closed here is the page, not the collector.
-        XCTAssertFalse(fixture.store.isBatteryDetailsPageOpen)
+        XCTAssertFalse(fixture.store.batteryDetails.isActive)
         XCTAssertFalse(fixture.store.wifiNetworks.isActive)
 
         let (firstSnapshotDelivered, firstSnapshotCancellable) = expectDelivery(

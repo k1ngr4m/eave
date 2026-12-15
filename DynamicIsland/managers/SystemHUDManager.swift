@@ -30,6 +30,9 @@ class SystemHUDManager {
     /// The lock state the native HUD has actually been handed over for, so a
     /// handover that restarts OSDUIHelper only happens when it changes.
     private var lastNativeHUDLockState: Bool?
+    /// Whether the native HUD is currently suppressed for this app's HUDs, so
+    /// a per-channel toggle only restarts OSDUIHelper when that changes.
+    private var nativeHUDSuppressed: Bool?
     
     private init() {
         // Set up observer for settings changes
@@ -115,36 +118,21 @@ class SystemHUDManager {
             guard let self = self, self.isSetupComplete, self.requiresSystemToggleHandling else {
                 return
             }
-            let flags = self.resolvedControlFlags()
-            self.changesObserver?.update(
-                volumeEnabled: flags.volume,
-                brightnessEnabled: flags.brightness,
-                keyboardBacklightEnabled: flags.backlight
-            )
+            self.applyResolvedFlags()
         }.store(in: &cancellables)
         
         Defaults.publisher(.enableBrightnessHUD, options: []).sink { [weak self] _ in
             guard let self = self, self.isSetupComplete, self.requiresSystemToggleHandling else {
                 return
             }
-            let flags = self.resolvedControlFlags()
-            self.changesObserver?.update(
-                volumeEnabled: flags.volume,
-                brightnessEnabled: flags.brightness,
-                keyboardBacklightEnabled: flags.backlight
-            )
+            self.applyResolvedFlags()
         }.store(in: &cancellables)
 
         Defaults.publisher(.enableKeyboardBacklightHUD, options: []).sink { [weak self] _ in
             guard let self = self, self.isSetupComplete, self.requiresSystemToggleHandling else {
                 return
             }
-            let flags = self.resolvedControlFlags()
-            self.changesObserver?.update(
-                volumeEnabled: flags.volume,
-                brightnessEnabled: flags.brightness,
-                keyboardBacklightEnabled: flags.backlight
-            )
+            self.applyResolvedFlags()
         }.store(in: &cancellables)
         
         // Observe individual OSD toggles
@@ -152,36 +140,21 @@ class SystemHUDManager {
             guard let self = self, self.isSetupComplete, Defaults[.enableCustomOSD] else {
                 return
             }
-            let flags = self.resolvedControlFlags()
-            self.changesObserver?.update(
-                volumeEnabled: flags.volume,
-                brightnessEnabled: flags.brightness,
-                keyboardBacklightEnabled: flags.backlight
-            )
+            self.applyResolvedFlags()
         }.store(in: &cancellables)
         
         Defaults.publisher(.enableOSDBrightness, options: []).sink { [weak self] _ in
             guard let self = self, self.isSetupComplete, Defaults[.enableCustomOSD] else {
                 return
             }
-            let flags = self.resolvedControlFlags()
-            self.changesObserver?.update(
-                volumeEnabled: flags.volume,
-                brightnessEnabled: flags.brightness,
-                keyboardBacklightEnabled: flags.backlight
-            )
+            self.applyResolvedFlags()
         }.store(in: &cancellables)
         
         Defaults.publisher(.enableOSDKeyboardBacklight, options: []).sink { [weak self] _ in
             guard let self = self, self.isSetupComplete, Defaults[.enableCustomOSD] else {
                 return
             }
-            let flags = self.resolvedControlFlags()
-            self.changesObserver?.update(
-                volumeEnabled: flags.volume,
-                brightnessEnabled: flags.brightness,
-                keyboardBacklightEnabled: flags.backlight
-            )
+            self.applyResolvedFlags()
         }.store(in: &cancellables)
 
         // Restart observer when third-party DDC integration state changes.
@@ -208,6 +181,49 @@ class SystemHUDManager {
     }
     
     private var cancellables = Set<AnyCancellable>()
+
+    private func applyResolvedFlags() {
+        let flags = resolvedControlFlags()
+        changesObserver?.update(
+            volumeEnabled: flags.volume,
+            brightnessEnabled: flags.brightness,
+            keyboardBacklightEnabled: flags.backlight
+        )
+        Task { @MainActor in
+            self.applyNativeHUDSuppression(for: flags)
+        }
+    }
+
+    static func shouldSuppressNativeHUD(
+        volume: Bool,
+        brightness: Bool,
+        backlight: Bool,
+        thirdPartyDDCActive: Bool
+    ) -> Bool {
+        volume || brightness || backlight || thirdPartyDDCActive
+    }
+
+    @MainActor
+    private func applyNativeHUDSuppression(
+        for flags: (volume: Bool, brightness: Bool, backlight: Bool, thirdPartyDDC: Bool)
+    ) {
+        guard changesObserver != nil else { return }
+        let suppress = Self.shouldSuppressNativeHUD(
+            volume: flags.volume,
+            brightness: flags.brightness,
+            backlight: flags.backlight,
+            thirdPartyDDCActive: flags.thirdPartyDDC
+        )
+        guard suppress != nativeHUDSuppressed else { return }
+        nativeHUDSuppressed = suppress
+        lastNativeHUDLockState = nil
+
+        if suppress {
+            SystemOSDManager.disableSystemHUD()
+        } else {
+            SystemOSDManager.enableSystemHUD()
+        }
+    }
 
     private var requiresSystemToggleHandling: Bool {
         Defaults[.enableSystemHUD] || Defaults[.enableVerticalHUD] || Defaults[.enableCircularHUD]
@@ -255,7 +271,7 @@ class SystemHUDManager {
     }
     
     /// Resolves the effective control flags, applying third-party DDC overrides.
-    private func resolvedControlFlags() -> (volume: Bool, brightness: Bool, backlight: Bool) {
+    private func resolvedControlFlags() -> (volume: Bool, brightness: Bool, backlight: Bool, thirdPartyDDC: Bool) {
         var volumeEnabled: Bool
         var brightnessEnabled: Bool
         var keyboardBacklightEnabled: Bool
@@ -284,7 +300,8 @@ class SystemHUDManager {
             }
         }()
 
-        if Defaults[.enableThirdPartyDDCIntegration] && ddcProviderRunning {
+        let thirdPartyDDCActive = Defaults[.enableThirdPartyDDCIntegration] && ddcProviderRunning
+        if thirdPartyDDCActive {
             brightnessEnabled = false
             keyboardBacklightEnabled = false
 
@@ -294,7 +311,7 @@ class SystemHUDManager {
             }
         }
 
-        return (volumeEnabled, brightnessEnabled, keyboardBacklightEnabled)
+        return (volumeEnabled, brightnessEnabled, keyboardBacklightEnabled, thirdPartyDDCActive)
     }
 
     @MainActor
@@ -307,6 +324,7 @@ class SystemHUDManager {
         // because isSystemOperationInProgress is already true).
         changesObserver?.stopObserving()
         changesObserver = nil
+        nativeHUDSuppressed = nil
         
         changesObserver = SystemChangesObserver(coordinator: coordinator)
 
@@ -318,12 +336,9 @@ class SystemHUDManager {
         )
         
         // A fresh observer has none of the old one's suppression applied to it,
-        // so what was handed over before this restart says nothing about what
-        // is in force now.
-        lastNativeHUDLockState = nil
-
-        // Force disable system HUD to ensure no duplicates
-        SystemOSDManager.disableSystemHUD()
+        // so re-apply the decision rather than trusting the previous one.
+        nativeHUDSuppressed = nil
+        applyNativeHUDSuppression(for: flags)
         
         print("System observer started (HUD: \(Defaults[.enableSystemHUD]), OSD: \(Defaults[.enableCustomOSD]), Vertical: \(Defaults[.enableVerticalHUD]), ThirdPartyDDC: \(Defaults[.enableThirdPartyDDCIntegration]), Provider: \(Defaults[.thirdPartyDDCProvider].displayName), ExternalVolumeListener: \(Defaults[.enableExternalVolumeControlListener]))")
         isSystemOperationInProgress = false
@@ -346,6 +361,8 @@ class SystemHUDManager {
         // strength of it -- so a lock that arrived before setup finished left
         // the HUD in the wrong hands for the rest of the session.
         guard isSetupComplete, changesObserver != nil else { return }
+        // Nothing is suppressed, so macOS already draws its HUD everywhere.
+        guard nativeHUDSuppressed == true else { return }
 
         // Handing the HUD over restarts OSDUIHelper, so only act on a change.
         guard isLocked != lastNativeHUDLockState else { return }
@@ -369,6 +386,7 @@ class SystemHUDManager {
         isSystemOperationInProgress = true
         changesObserver?.stopObserving()
         changesObserver = nil
+        nativeHUDSuppressed = nil
         
         // Re-enable system HUD when we stop observing
         SystemOSDManager.enableSystemHUD()

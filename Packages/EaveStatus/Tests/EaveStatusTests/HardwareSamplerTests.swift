@@ -4,6 +4,62 @@ import XCTest
 final class HardwareSamplerTests: XCTestCase {
     private let date = Date(timeIntervalSince1970: 1_000)
 
+    private final class DiskReadCounts: @unchecked Sendable {
+        private let lock = NSLock()
+        private var counts: [String: Int] = [:]
+
+        func record(_ key: String) -> Int {
+            lock.lock()
+            defer { lock.unlock() }
+            counts[key, default: 0] += 1
+            return counts[key, default: 0]
+        }
+
+        subscript(key: String) -> Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return counts[key, default: 0]
+        }
+    }
+
+    func testDiskDetailSharesCountersAndScansVolumesOnlyOnCapacityTicks() async throws {
+        let calls = DiskReadCounts()
+        let sampler = HardwareSampler(
+            diskCapacityProvider: { date in
+                let count = calls.record("capacity")
+                return .init(totalBytes: 1000, freeBytes: UInt64(500 - count),
+                             usedBytes: UInt64(500 + count), fileSystem: nil, sampledAt: date)
+            },
+            diskVolumesProvider: { _ = calls.record("volumes"); return [] },
+            diskTotalsProvider: {
+                let count = UInt64(calls.record("counters"))
+                return [1: .init(read: count * 200, written: count * 100)]
+            }
+        )
+        let t0 = date
+        let rates: Set<HardwareMetricID> = [.diskRead, .diskWrite]
+        let capacity: Set<HardwareMetricID> = [.diskUsedBytes, .diskFreeBytes]
+        _ = await sampler.read(ids: rates.union(capacity).union([.diskExternalTotalBytes]), at: t0, details: [.disk])
+        XCTAssertEqual(calls["capacity"], 1)
+        XCTAssertEqual(calls["volumes"], 1, "external instance and detail share the same inventory")
+        XCTAssertEqual(calls["counters"], 1, "aggregate and per-volume rates share the raw counters")
+
+        let live = await sampler.read(ids: rates, at: t0.addingTimeInterval(2), details: [.disk])
+        let previous = try XCTUnwrap(live.diskDetail)
+        XCTAssertEqual(previous.readBytesPerSecond, 100)
+        XCTAssertEqual(previous.capacity?.freeBytes, 499)
+        XCTAssertEqual(calls["counters"], 2)
+        XCTAssertEqual(calls["volumes"], 1)
+
+        let updated = await sampler.read(ids: capacity, at: t0.addingTimeInterval(15), details: [.disk])
+        XCTAssertEqual(updated.diskDetail?.capacity?.freeBytes, 498)
+        XCTAssertEqual(updated.diskDetail?.readBytesPerSecond, previous.readBytesPerSecond)
+        XCTAssertEqual(updated.diskDetail?.sampledAt, previous.sampledAt)
+        XCTAssertEqual(calls["capacity"], 2)
+        XCTAssertEqual(calls["volumes"], 2)
+        XCTAssertEqual(calls["counters"], 2, "capacity-only ticks don't advance the rate baseline")
+    }
+
     func testMissingReadingsProduceExplicitStatesForEveryRequestedID() {
         let ids: Set<HardwareMetricID> = [.cpuUsage, .gpuUsage, .cpuTemperature, .gpuTemperature, .fanRPM(index: 0)]
         let first = HardwareSampler.map(ids: ids, cpu: nil, gpu: nil, sensors: nil, isFirstCPURead: true, at: date)
@@ -135,8 +191,66 @@ final class HardwareSamplerTests: XCTestCase {
             pressureProvider: { pressureCalls += 1; return .warning },
             sensorProvider: { _, _, _, _, _ in XCTFail("pressure must not read SMC"); return self.sensors() })
         XCTAssertEqual(pressureCalls, 1)
-        XCTAssertEqual(snapshot.memoryPressure, .init(level: .warning, sampledAt: date))
+        XCTAssertEqual(snapshot.memoryPressure, .init(level: .warning, percent: nil, sampledAt: date))
         XCTAssertTrue(snapshot.samples.isEmpty)
+    }
+
+    func testMemoryAndDiskCapacityMetricsUseSingleReaderValues() {
+        let memory = MemoryReader.Reading(percent: 25,
+                                          usedBytes: 2_000_000_000,
+                                          totalBytes: 8_000_000_000,
+                                          sampledAt: date)
+        let capacity = DiskCapacityReading(totalBytes: 1_000_000_000_000,
+                                           freeBytes: 400_000_000_000,
+                                           usedBytes: 600_000_000_000,
+                                           fileSystem: "APFS",
+                                           sampledAt: date)
+        let snapshot = HardwareSampler.collect(
+            ids: [.memoryUsedBytes, .memoryFreeBytes, .diskUsedBytes, .diskFreeBytes],
+            isFirstCPURead: true, at: date,
+            cpuProvider: { _ in XCTFail("capacity must not read CPU"); return nil },
+            gpuProvider: { _ in XCTFail("capacity must not read GPU"); return nil },
+            memoryProvider: { _ in memory },
+            sensorProvider: { _, _, _, _, _ in XCTFail("capacity must not read SMC"); return self.sensors() },
+            diskProvider: { _ in XCTFail("capacity must not read disk throughput"); return nil },
+            diskCapacity: capacity)
+        XCTAssertEqual(snapshot[.memoryUsedBytes].value, 2_000_000_000)
+        XCTAssertEqual(snapshot[.memoryFreeBytes].value, 6_000_000_000)
+        XCTAssertEqual(snapshot[.diskUsedBytes].value, 600_000_000_000)
+        XCTAssertEqual(snapshot[.diskFreeBytes].value, 400_000_000_000)
+    }
+
+    func testDiskTotalAddsReadAndWriteThroughput() {
+        let snapshot = HardwareSampler.collect(
+            ids: [.diskTotal], isFirstCPURead: true, at: date,
+            cpuProvider: { _ in XCTFail("disk total must not read CPU"); return nil },
+            gpuProvider: { _ in XCTFail("disk total must not read GPU"); return nil },
+            memoryProvider: { _ in XCTFail("disk total must not read memory"); return nil },
+            sensorProvider: { _, _, _, _, _ in XCTFail("disk total must not read SMC"); return self.sensors() },
+            diskProvider: { _ in
+                DiskThroughputReading(readBytesPerSecond: 1_200_000,
+                                      writeBytesPerSecond: 800_000,
+                                      sampledAt: self.date)
+            })
+        XCTAssertEqual(snapshot[.diskTotal].value, 2_000_000)
+        XCTAssertEqual(snapshot[.diskTotal].unit, .bytesPerSecond)
+    }
+
+    func testCPUFrequencyMetricReadsFrequencyWithoutUsageSample() {
+        let cpu = CPUReading(usage: 10, perCoreUsage: [], sampledAt: date)
+        let frequency = CPUFrequencyReading(efficiencyGHz: 2.0,
+                                            performanceGHz: 3.5,
+                                            superGHz: nil,
+                                            sampledAt: date)
+        let snapshot = HardwareSampler.collect(
+            ids: [.cpuFrequency], isFirstCPURead: false, at: date,
+            cpuProvider: { _ in cpu },
+            frequencyProvider: { _ in frequency },
+            includeCPUFrequency: true,
+            gpuProvider: { _ in XCTFail("frequency must not read GPU"); return nil },
+            memoryProvider: { _ in XCTFail("frequency must not read memory"); return nil },
+            sensorProvider: { _, _, _, _, _ in XCTFail("frequency must not read SMC"); return self.sensors() })
+        XCTAssertEqual(snapshot[.cpuFrequency].value, 3.5)
     }
 
     func testMemoryOnlyDoesNotTouchCPUOrSMC() {

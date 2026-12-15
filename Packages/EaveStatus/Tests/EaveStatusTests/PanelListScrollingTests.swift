@@ -113,7 +113,7 @@ final class PanelListScrollingTests: XCTestCase {
     }
 
     private func measure(@ViewBuilder _ content: () -> some View) throws -> Measured {
-        let suiteName = "EaveStatusTests.PanelListScrolling.\(UUID().uuidString)"
+        let suiteName = "StatusTrioCoreTests.PanelListScrolling.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { defaults.removeTestSuite(named: suiteName) }
         let localization = Localization(defaults: defaults, preferredLanguages: ["en"])

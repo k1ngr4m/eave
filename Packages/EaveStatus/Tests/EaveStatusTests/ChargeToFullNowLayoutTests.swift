@@ -14,20 +14,21 @@ final class ChargeToFullNowLayoutTests: XCTestCase {
         XCTAssertGreaterThan(available.height, hidden.height + 20)
     }
 
-    func testUnavailableExplainsInsteadOfReservingEmptySpace() throws {
+    func testUnavailableRendersNothingInsteadOfReservingSpace() throws {
+        // Deliberate product change (190ba19a): an unavailable action shows no
+        // row at all, so the popover must not grow for it.
         let hidden = try render(.hidden)
         let unavailable = try render(.unavailable)
-        XCTAssertGreaterThan(unavailable.height, hidden.height + 10)
+        XCTAssertEqual(unavailable.height, hidden.height, accuracy: 1)
     }
 
     func testApplyingAndFailureStatesRemainInsideThePopoverWidth() throws {
         for presentation in [
             ChargeToFullNowPresentation.applying,
             .chargingToFull,
+            .chargingToFullWithoutCancel,
             .failed,
             .unavailable,
-            .cancelConfirmationRequired(limit: 80),
-            .cancelPending,
             .cancelling,
             .cancelFailed(reason: .rejected)
         ] {
@@ -53,13 +54,11 @@ final class ChargeToFullNowLayoutTests: XCTestCase {
                 ChargeToFullNowPresentation.available,
                 .applying,
                 .chargingToFull,
+                .chargingToFullWithoutCancel,
                 .failed,
                 .unavailable,
-                .cancelConfirmationRequired(limit: 80),
-                .cancelPending,
                 .cancelling,
-                .cancelFailed(reason: .rejected),
-                .cancelLimitChangedConfirmation(current: 90, target: 80)
+                .cancelFailed(reason: .rejected)
             ] {
                 let size = try render(presentation, language: language)
                 XCTAssertEqual(
@@ -81,7 +80,7 @@ final class ChargeToFullNowLayoutTests: XCTestCase {
         _ presentation: ChargeToFullNowPresentation,
         language: AppLanguage = .english
     ) throws -> NSSize {
-        let suite = "EaveStatusTests.ChargeToFullNowLayout.\(UUID().uuidString)"
+        let suite = "StatusTrioCoreTests.ChargeToFullNowLayout.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removeTestSuite(named: suite) }
         let localization = Localization(

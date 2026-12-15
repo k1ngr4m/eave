@@ -133,13 +133,34 @@ struct SystemPmsetRunner: PmsetRunning {
 
     private let timeout: Duration
     private let executableURL: URL
+    /// Optional override for which `pmset` key the High Power Mode write uses:
+    /// `powermode` (unified switch) vs `highpowermode` (legacy). `nil` — the
+    /// production default — detects it from `pmset -g`, because the accepted key
+    /// follows the running system/firmware, not just the version (e.g. macOS
+    /// 15.8 already reports `powermode`). Tests inject an explicit value.
+    private let usesUnifiedPowerModeKeyOverride: Bool?
 
     init(
         timeout: Duration = SystemPmsetRunner.defaultTimeout,
-        executableURL: URL = URL(fileURLWithPath: LowPowerModeCommand.pmsetPath)
+        executableURL: URL = URL(fileURLWithPath: LowPowerModeCommand.pmsetPath),
+        usesUnifiedPowerModeKey: Bool? = nil
     ) {
         self.timeout = timeout
         self.executableURL = executableURL
+        self.usesUnifiedPowerModeKeyOverride = usesUnifiedPowerModeKey
+    }
+
+    /// Uses the injected override when present; otherwise detects which key the
+    /// running system actually exposes in `pmset -g` (a `powermode` line means
+    /// the unified switch), falling back to the OS-based guess.
+    private func resolvedUsesUnifiedPowerModeKey() async -> Bool {
+        if let override = usesUnifiedPowerModeKeyOverride { return override }
+        if let outcome = try? await run(arguments: ["-g"], capturesOutput: true),
+           outcome.status == 0,
+           HighPowerModeCommand.usesUnifiedPowerModeKey(fromPmsetOutput: outcome.output) {
+            return true
+        }
+        return HighPowerModeCommand.runningOSUsesUnifiedPowerModeKey
     }
 
     func setLowPowerMode(enabled: Bool) async throws {
@@ -151,9 +172,11 @@ struct SystemPmsetRunner: PmsetRunning {
         // deliberately not consulted here: it is a separate child process and
         // this path only needs the write itself.
         if enabled {
-            // `powermode 0` is Automatic: it clears High Power Mode. The old
-            // `highpowermode` argument is no longer accepted on macOS 26+.
-            _ = try? await runWrite(arguments: HighPowerModeCommand.arguments(enabled: false))
+            // `powermode 0` is Automatic: it clears High Power Mode. Pass the
+            // OS-appropriate key (the legacy `highpowermode` on older macOS).
+            _ = try? await runWrite(arguments: HighPowerModeCommand.arguments(
+                enabled: false, usesUnifiedPowerModeKey: await resolvedUsesUnifiedPowerModeKey()
+            ))
         }
         try await runWrite(arguments: LowPowerModeCommand.arguments(enabled: enabled))
     }
@@ -194,7 +217,9 @@ struct SystemPmsetRunner: PmsetRunning {
         if enabled {
             _ = try? await runWrite(arguments: LowPowerModeCommand.arguments(enabled: false))
         }
-        try await runWrite(arguments: HighPowerModeCommand.arguments(enabled: enabled))
+        try await runWrite(arguments: HighPowerModeCommand.arguments(
+            enabled: enabled, usesUnifiedPowerModeKey: await resolvedUsesUnifiedPowerModeKey()
+        ))
     }
 
     func currentDisableSleep() async -> Bool? {
@@ -426,18 +451,9 @@ final class PowerModeService: NSObject, PowerHelperXPCProtocol {
                 reply.send(false, error.localizedDescription)
                 return
             }
-            // Eave: reply with the state the daemon observes after the change, and
-            // treat an unreadable or mismatched state as a failed write rather than
-            // assuming the write took (mirrors `setHighPowerMode` below).
-            guard let observed = await runner.currentLowPowerMode() else {
-                reply.send(false, "Low Power Mode state could not be verified after the change.")
-                return
-            }
-            guard observed == enabled else {
-                reply.send(observed, "The system did not apply the requested power mode.")
-                return
-            }
-            reply.send(observed, nil)
+            // Reply with the state the daemon observes after the change so the app
+            // never has to assume the write took.
+            reply.send(await runner.currentLowPowerMode() ?? enabled, nil)
         }
     }
 

@@ -1,8 +1,4 @@
 import XCTest
-
-// Modified for Eave (2026-11-26); upstream Status Trio, Apache-2.0. Eave's
-// renderer draws one arc with a single top gap, so upstream's dual-ring cases
-// here check that a stored dual configuration still renders its primary metric.
 @testable import EaveStatus
 
 final class HardwareRingMapperTests: XCTestCase {
@@ -45,6 +41,7 @@ final class HardwareRingMapperTests: XCTestCase {
                                                color: HardwareRingColorConfiguration(monochrome: false, thresholdColors: true))
         let state = HardwareRingMapper.resolve(snapshot: snap, configuration: config,
                                                 levels: [.cpuUsage: .normal], now: now)
+        XCTAssertEqual(state.layout, .standard)
         XCTAssertEqual(state.segments.count, 1)
         XCTAssertEqual(state.segments[0].progress, 0.45, accuracy: 0.0001)
         XCTAssertEqual(state.segments[0].color, .custom(green))
@@ -130,9 +127,7 @@ final class HardwareRingMapperTests: XCTestCase {
 
     // MARK: - Dual ring
 
-    /// Eave: a stored dual configuration renders as one arc for its primary
-    /// metric; the secondary metric is not drawn.
-    func testStoredDualConfigurationRendersItsPrimaryMetric() {
+    func testDualRingIndependentSegments() {
         let snap = snapshot([
             .cpuUsage: sample(80, unit: .percent),
             .gpuUsage: sample(30, unit: .percent)
@@ -145,23 +140,26 @@ final class HardwareRingMapperTests: XCTestCase {
             snapshot: snap, configuration: config,
             levels: [.cpuUsage: .warning, .gpuUsage: .normal], now: now
         )
-        XCTAssertEqual(state.segments.count, 1)
-        XCTAssertEqual(state.segments[0].progress, 0.8, accuracy: 0.0001)
-        XCTAssertEqual(state.segments[0].color, .custom(HardwareRingColorConfiguration.warningColor))
+        XCTAssertEqual(state.layout, .leftRight)
+        XCTAssertEqual(state.segments.count, 2)
+        let left = state.segments.first { $0.position == .left }
+        let right = state.segments.first { $0.position == .right }
+        XCTAssertEqual(left?.progress ?? -1, 0.8, accuracy: 0.0001)
+        XCTAssertEqual(left?.color, .custom(HardwareRingColorConfiguration.warningColor))
+        XCTAssertEqual(right?.progress ?? -1, 0.3, accuracy: 0.0001)
+        XCTAssertEqual(right?.color, .custom(blue))
     }
 
-    /// Eave: an unavailable primary metric leaves the track-only ring, whatever
-    /// the secondary metric reads.
-    func testUnavailablePrimaryMetricKeepsTrackOnly() {
+    func testDualRingOneSideUnavailableOtherStillRenders() {
         let snap = snapshot([
             .cpuUsage: sample(nil, unit: .percent, availability: .unsupported),
             .gpuUsage: sample(50, unit: .percent)
         ])
         let config = HardwareRingConfiguration(layout: .dual, primaryMetric: .cpuUsage, secondaryMetric: .gpuUsage)
         let state = HardwareRingMapper.resolve(snapshot: snap, configuration: config, now: now)
-        XCTAssertEqual(state.segments.count, 1)
-        XCTAssertEqual(state.segments[0].color, .inactive)
-        XCTAssertEqual(state.segments[0].progress, 0, accuracy: 0.0001)
+        XCTAssertEqual(state.segments.count, 2)
+        XCTAssertEqual(state.segments.first { $0.position == .left }?.color, .inactive)
+        XCTAssertEqual(state.segments.first { $0.position == .right }?.progress ?? -1, 0.5, accuracy: 0.0001)
     }
 
     func testMetricColorOverrideFeedsSegment() {
@@ -173,6 +171,16 @@ final class HardwareRingMapperTests: XCTestCase {
                                                 levels: [.cpuUsage: .normal],
                                                 metricColors: [.cpuUsage: custom], now: now)
         XCTAssertEqual(state.segments[0].color, .custom(custom))
+    }
+
+    func testPrimaryAdaptiveMetricOverrideUsesPrimarySegment() {
+        let snap = snapshot([.cpuUsage: sample(45, unit: .percent)])
+        let config = HardwareRingConfiguration(layout: .single, primaryMetric: .cpuUsage,
+                                               color: HardwareRingColorConfiguration(monochrome: false, thresholdColors: true))
+        let state = HardwareRingMapper.resolve(snapshot: snap, configuration: config,
+                                                levels: [.cpuUsage: .normal],
+                                                metricColors: [.cpuUsage: .primaryAdaptive], now: now)
+        XCTAssertEqual(state.segments[0].color, .primary)
     }
 
     // MARK: - Top marker
@@ -200,8 +208,7 @@ final class HardwareRingMapperTests: XCTestCase {
               case let .symbol(name, _, _) = symbol.source else {
             return XCTFail("expected symbol accessory")
         }
-        // Eave has no generic dual-ring glyph: the marker names the primary metric.
-        XCTAssertEqual(name, HardwareRingMapper.topMarkerSymbol(for: .cpuUsage))
+        XCTAssertEqual(name, HardwareRingMapper.genericMonitorSymbol)
     }
 
     func testTopValueShowsFormattedMetric() {
@@ -228,7 +235,19 @@ final class HardwareRingMapperTests: XCTestCase {
         XCTAssertEqual(text.text, "55°")
     }
 
-    func testTopTemperatureValueRendersWithTemperatureSample() {
+    func testFullTemperatureUnitStyleShowsCelsiusLetter() {
+        let snap = snapshot([.cpuTemperature: sample(55, unit: .celsius)])
+        let config = HardwareRingConfiguration(layout: .single, primaryMetric: .cpuTemperature,
+                                               topContent: .value(.cpuTemperature),
+                                               temperatureUnitStyle: .full)
+        let state = HardwareRingMapper.resolve(snapshot: snap, configuration: config, now: now)
+        guard case let .text(text)? = state.accessory else {
+            return XCTFail("expected text accessory")
+        }
+        XCTAssertEqual(text.text, "55°C")
+    }
+
+    func testDualRingTopAndRightTemperatureRenderWithTemperatureSample() {
         let snap = snapshot([
             .cpuUsage: sample(20, unit: .percent),
             .cpuTemperature: sample(66, unit: .celsius)
@@ -243,10 +262,9 @@ final class HardwareRingMapperTests: XCTestCase {
             return XCTFail("expected temperature text accessory")
         }
         XCTAssertEqual(text.text, "66°")
-        // Eave draws one arc, the primary metric's; the temperature only feeds
-        // the top marker here.
-        XCTAssertEqual(state.segments.count, 1)
-        XCTAssertEqual(state.segments[0].progress, 0.2, accuracy: 0.0001)
+        XCTAssertEqual(state.segments.count, 2)
+        XCTAssertGreaterThan(state.segments[1].progress, 0,
+                             "the right CPU temperature arc must not be inactive")
     }
 
     func testHiddenTopMarker() {
@@ -368,6 +386,68 @@ final class HardwareRingMapperTests: XCTestCase {
         XCTAssertEqual(text.color, .custom(custom))
     }
 
+    func testTopVolumePrimaryAdaptiveUsesPrimary() {
+        let snap = snapshot([.cpuUsage: sample(45, unit: .percent)])
+        let config = HardwareRingConfiguration(
+            layout: .single, primaryMetric: .cpuUsage, topContent: .value(.volume),
+            color: HardwareRingColorConfiguration(monochrome: false, thresholdColors: true)
+        )
+        let state = HardwareRingMapper.resolve(
+            snapshot: snap, configuration: config,
+            metricColors: [.volume: .primaryAdaptive],
+            auxiliarySamples: [.volume: auxiliarySample(50)], now: now
+        )
+        guard case let .text(text)? = state.accessory else { return XCTFail("expected text") }
+        XCTAssertEqual(text.color, .primary)
+    }
+
+    func testTopWiFiSignalPrimaryAdaptiveUsesPrimary() {
+        let snap = snapshot([.cpuUsage: sample(45, unit: .percent)])
+        let config = HardwareRingConfiguration(
+            layout: .single, primaryMetric: .cpuUsage, topContent: .value(.wifiSignal),
+            color: HardwareRingColorConfiguration(monochrome: false, thresholdColors: true)
+        )
+        let state = HardwareRingMapper.resolve(
+            snapshot: snap, configuration: config,
+            metricColors: [.wifiSignal: .primaryAdaptive],
+            auxiliarySamples: [.wifiSignal: auxiliarySample(80)], now: now
+        )
+        guard case let .text(text)? = state.accessory else { return XCTFail("expected text") }
+        XCTAssertEqual(text.color, .primary)
+    }
+
+    func testTopVolumeSemiTransparentOverrideKeepsAlpha() {
+        let snap = snapshot([.cpuUsage: sample(45, unit: .percent)])
+        let config = HardwareRingConfiguration(
+            layout: .single, primaryMetric: .cpuUsage, topContent: .value(.volume),
+            color: HardwareRingColorConfiguration(monochrome: false, thresholdColors: true)
+        )
+        let custom = IconRGBA(red: 0, green: 0, blue: 0, alpha: 0.4)
+        let state = HardwareRingMapper.resolve(
+            snapshot: snap, configuration: config,
+            metricColors: [.volume: custom],
+            auxiliarySamples: [.volume: auxiliarySample(50)], now: now
+        )
+        guard case let .text(text)? = state.accessory else { return XCTFail("expected text") }
+        XCTAssertEqual(text.color, .custom(custom))
+    }
+
+    func testMetricFooterPrimaryAdaptiveUsesPrimary() {
+        let snap = snapshot([.cpuUsage: sample(42, unit: .percent)])
+        let footer = HardwareRingMapper.footerState(
+            metric: .cpuUsage,
+            snapshot: snap,
+            configuration: .default,
+            levels: [:],
+            metricColors: [.cpuUsage: .primaryAdaptive],
+            speedCapsMbps: [:],
+            now: now,
+            style: .arc,
+            strokeScale: 1
+        )
+        XCTAssertEqual(footer?.colorRole, .primary)
+    }
+
     func testTopVolumeMonochromeKeepsPrimaryColor() {
         let snap = snapshot([.cpuUsage: sample(45, unit: .percent)])
         let config = HardwareRingConfiguration(
@@ -414,7 +494,7 @@ final class HardwareRingMapperTests: XCTestCase {
 
     func testWiFiSignalArcUsesAuxiliarySample() {
         let config = HardwareRingConfiguration(
-            layout: .single, primaryMetric: .wifiSignal,
+            layout: .dual, primaryMetric: .cpuUsage, secondaryMetric: .wifiSignal,
             color: HardwareRingColorConfiguration(monochrome: false, thresholdColors: true)
         )
         let snap = snapshot([.cpuUsage: sample(20, unit: .percent)])
@@ -422,9 +502,9 @@ final class HardwareRingMapperTests: XCTestCase {
             snapshot: snap, configuration: config,
             auxiliarySamples: [.wifiSignal: auxiliarySample(80)], now: now
         )
-        XCTAssertEqual(state.segments.count, 1)
-        XCTAssertEqual(state.segments[0].progress, 0.8, accuracy: 0.0001)
-        XCTAssertEqual(state.segments[0].color, .custom(HardwareRingColorConfiguration.recommendedBaseColor(for: .wifiSignal)))
+        let right = state.segments.first { $0.position == .right }
+        XCTAssertEqual(right?.progress ?? -1, 0.8, accuracy: 0.0001)
+        XCTAssertEqual(right?.color, .custom(HardwareRingColorConfiguration.recommendedBaseColor(for: .wifiSignal)))
     }
 
     func testVolumeArcUnavailableKeepsTrackOnly() {
@@ -555,7 +635,7 @@ final class HardwareRingMapperTests: XCTestCase {
         XCTAssertEqual(symbol.source, .primitive(.bolt))
     }
 
-    func testChargingIndicatorTopContentUsesPrimitiveBolt() {
+    func testChargingIndicatorDualLayoutUsesPrimitiveBolt() {
         let config = HardwareRingConfiguration(
             layout: .dual, primaryMetric: .cpuUsage, secondaryMetric: .gpuUsage,
             topContent: .chargingIndicator
@@ -568,10 +648,174 @@ final class HardwareRingMapperTests: XCTestCase {
             configuration: config,
             battery: battery(percent: 40, charging: true, connected: true), now: now
         )
+        XCTAssertEqual(state.layout, .leftRight)
         guard case let .symbol(symbol)? = state.accessory else {
             return XCTFail("expected symbol accessory")
         }
         XCTAssertEqual(symbol.source, .primitive(.bolt))
     }
+
+    // MARK: - Memory pressure top marker (#398)
+
+    private func pressureSnapshot(_ level: MemoryPressureLevel?, percent: Int? = nil) -> HardwareMetricsSnapshot {
+        var snapshot = HardwareMetricsSnapshot()
+        if let level {
+            snapshot.memoryPressure = MemoryPressureReading(level: level, percent: percent, sampledAt: now)
+        }
+        return snapshot
+    }
+
+    private func pressureConfig(
+        monochrome: Bool = false,
+        normal: IconRGBA = HardwareRingColorConfiguration.defaultMemoryPressureNormalColor,
+        warning: IconRGBA = HardwareRingColorConfiguration.warningColor,
+        critical: IconRGBA = HardwareRingColorConfiguration.criticalColor
+    ) -> HardwareRingConfiguration {
+        HardwareRingConfiguration(
+            layout: .single,
+            primaryMetric: .memoryUsage,
+            topContent: .memoryPressure,
+            color: HardwareRingColorConfiguration(
+                monochrome: monochrome,
+                thresholdColors: true,
+                memoryPressureNormalColor: normal,
+                memoryPressureWarningColor: warning,
+                memoryPressureCriticalColor: critical
+            )
+        )
+    }
+
+    func testMemoryPressureTopMarkerUsesPercentTextAndConfiguredColor() {
+        let normal = IconRGBA(red: 0.11, green: 0.22, blue: 0.33, alpha: 1)
+        let warning = IconRGBA(red: 0.44, green: 0.55, blue: 0.66, alpha: 1)
+        let critical = IconRGBA(red: 0.77, green: 0.88, blue: 0.99, alpha: 1)
+        let cases: [(MemoryPressureLevel, Int, IconRGBA)] = [
+            (.normal, 7, normal),
+            (.warning, 59, warning),
+            (.critical, 93, critical),
+        ]
+        for (level, percent, color) in cases {
+            let state = HardwareRingMapper.resolve(
+                snapshot: pressureSnapshot(level, percent: percent),
+                configuration: pressureConfig(normal: normal, warning: warning, critical: critical),
+                now: now
+            )
+            guard case let .text(text)? = state.accessory else {
+                return XCTFail("expected text accessory for \(level)")
+            }
+            XCTAssertEqual(text.text, "\(percent)")
+            XCTAssertEqual(text.color, .custom(color))
+        }
+    }
+
+    func testMemoryPressureTopMarkerUnknownStaleOrMissingPercentUseInactiveDash() {
+        var stale = HardwareMetricsSnapshot()
+        stale.memoryPressure = MemoryPressureReading(level: .critical, percent: 93,
+                                                     sampledAt: now.addingTimeInterval(-60))
+        for snapshot in [pressureSnapshot(nil), pressureSnapshot(.normal, percent: nil), stale] {
+            let state = HardwareRingMapper.resolve(
+                snapshot: snapshot, configuration: pressureConfig(), now: now)
+            guard case let .symbol(symbol)? = state.accessory,
+                  case let .symbol(name, _, _) = symbol.source else {
+                return XCTFail("expected inactive dash symbol")
+            }
+            XCTAssertEqual(name, "minus")
+            XCTAssertEqual(symbol.color, .inactive)
+        }
+    }
+
+    func testMemoryPressureTopMarkerHonoursMonochrome() {
+        let state = HardwareRingMapper.resolve(
+            snapshot: pressureSnapshot(.critical, percent: 93),
+            configuration: pressureConfig(monochrome: true),
+            now: now
+        )
+        guard case let .text(text)? = state.accessory else {
+            return XCTFail("expected text accessory")
+        }
+        XCTAssertEqual(text.color, .primary)
+    }
+
+    func testMemoryPressureArcUsesPercentProgressAndLevelColor() {
+        let cases: [(MemoryPressureLevel, Int, Double, IconRGBA)] = [
+            (.normal, 7, 0.07, HardwareRingColorConfiguration.defaultMemoryPressureNormalColor),
+            (.warning, 59, 0.59, HardwareRingColorConfiguration.warningColor),
+            (.critical, 100, 1.0, HardwareRingColorConfiguration.criticalColor),
+        ]
+        for (level, percent, progress, color) in cases {
+            let state = HardwareRingMapper.resolve(
+                snapshot: pressureSnapshot(level, percent: percent),
+                configuration: HardwareRingConfiguration(layout: .single, primaryMetric: .memoryPressure),
+                now: now
+            )
+            XCTAssertEqual(state.segments.count, 1)
+            XCTAssertEqual(state.segments[0].progress, progress, accuracy: 0.0001)
+            XCTAssertEqual(state.segments[0].color, .custom(color))
+        }
+        for snapshot in [pressureSnapshot(nil), pressureSnapshot(.critical, percent: nil)] {
+            let state = HardwareRingMapper.resolve(
+                snapshot: snapshot,
+                configuration: HardwareRingConfiguration(layout: .single, primaryMetric: .memoryPressure),
+                now: now
+            )
+            XCTAssertEqual(state.segments[0].progress, 0)
+            XCTAssertEqual(state.segments[0].color, .inactive)
+        }
+    }
+
+    func testMemoryPressureArcHonoursMonochromeAndCustomColour() {
+        var colors = HardwareRingColorConfiguration(monochrome: true)
+        colors.memoryPressureWarningColor = IconRGBA(red: 0.1, green: 0.2, blue: 0.3, alpha: 1)
+        let mono = HardwareRingMapper.resolve(
+            snapshot: pressureSnapshot(.warning, percent: 59),
+            configuration: HardwareRingConfiguration(layout: .single, primaryMetric: .memoryPressure,
+                                                     color: colors),
+            now: now
+        )
+        XCTAssertEqual(mono.segments[0].color, .primary)
+
+        colors.monochrome = false
+        let custom = HardwareRingMapper.resolve(
+            snapshot: pressureSnapshot(.warning, percent: 59),
+            configuration: HardwareRingConfiguration(layout: .single, primaryMetric: .memoryPressure,
+                                                     color: colors),
+            now: now
+        )
+        XCTAssertEqual(custom.segments[0].color,
+                       .custom(IconRGBA(red: 0.1, green: 0.2, blue: 0.3, alpha: 1)))
+    }
+
+    func testMemoryPressureTopMarkerUsesPercentTextScale() {
+        let single = HardwareRingMapper.resolve(
+            snapshot: pressureSnapshot(.normal, percent: 7),
+            configuration: pressureConfig(), now: now)
+        guard case let .text(singleText)? = single.accessory else {
+            return XCTFail("expected text accessory")
+        }
+        XCTAssertEqual(singleText.text, "7")
+        XCTAssertEqual(singleText.scale, HardwareRingMapper.topValueTextScale(for: .percent), accuracy: 0.0001)
+
+        let dual = HardwareRingMapper.resolve(
+            snapshot: pressureSnapshot(.normal, percent: 7),
+            configuration: HardwareRingConfiguration(
+                layout: .dual, primaryMetric: .memoryUsage, secondaryMetric: .memoryPressure,
+                topContent: .memoryPressure), now: now)
+        guard case let .text(dualText)? = dual.accessory else {
+            return XCTFail("expected text accessory")
+        }
+        XCTAssertEqual(dualText.text, "7")
+    }
 }
 
+final class HardwareRingAccessibilityValueTests: XCTestCase {
+    func testValueCombinesTopAndCentreReadings() {
+        XCTAssertEqual(
+            HardwareRingStrip.ringAccessibilityValue(top: "47%", center: "56°C"),
+            "47%, 56°C"
+        )
+        XCTAssertEqual(
+            HardwareRingStrip.ringAccessibilityValue(top: "62%", center: ""),
+            "62%"
+        )
+    }
+}

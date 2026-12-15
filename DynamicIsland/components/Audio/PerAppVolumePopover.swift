@@ -131,26 +131,38 @@ private struct AppVolumeRow: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Text(PerAppVolumeManager.percentLabel(volume))
-                        .font(.caption2)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                    Button {
+                        volume = 1.0
+                        manager.reset(app.bundleIdentifier)
+                    } label: {
+                        Text(PerAppVolumeManager.percentLabel(volume))
+                            .font(.caption2)
+                            .monospacedDigit()
+                            .foregroundStyle(isBoosted ? .orange : .secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(String(localized: "Click to reset to 100%"))
                 }
 
-                Slider(value: $volume, in: 0...1)
+                Slider(value: $volume, in: 0...PerAppVolumeManager.maximumVolume)
                     .controlSize(.mini)
+                    .tint(isBoosted ? .orange : nil)
                     .disabled(isMuted)
                     .onChange(of: volume) { _, newValue in
-                        manager.setVolume(newValue, for: app.bundleIdentifier)
+                        let snapped = abs(newValue - 1.0) < 0.03 ? 1.0 : newValue
+                        if snapped != newValue {
+                            volume = snapped
+                        }
+                        manager.setVolume(snapped, for: app.bundleIdentifier)
                     }
             }
 
             Button {
                 manager.setMuted(!isMuted, for: app.bundleIdentifier)
             } label: {
-                Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                Image(systemName: speakerSymbol)
                     .font(.system(size: 11))
-                    .foregroundStyle(isMuted ? .red : .secondary)
+                    .foregroundStyle(isMuted ? .red : (isBoosted ? .orange : .secondary))
                     .frame(width: 20, height: 20)
                     .contentShape(Rectangle())
             }
@@ -174,9 +186,26 @@ private struct AppVolumeRow: View {
         manager.isMuted(for: app.bundleIdentifier)
     }
 
+    private var isBoosted: Bool {
+        !isMuted && volume > 1.0 + PerAppVolumeManager.unityTolerance
+    }
+
+    private var speakerSymbol: String {
+        if isMuted { return "speaker.slash.fill" }
+        if volume <= 0.01 { return "speaker.fill" }
+        if volume < 0.5 { return "speaker.wave.1.fill" }
+        if isBoosted { return "speaker.wave.3.fill" }
+        return "speaker.wave.2.fill"
+    }
+
     @ViewBuilder
     private var icon: some View {
-        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: app.bundleIdentifier) {
+        if app.isOtherSystemAudio {
+            Image(systemName: "waveform.circle.fill")
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .foregroundStyle(.secondary)
+        } else if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: app.bundleIdentifier) {
             Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
                 .resizable()
                 .aspectRatio(contentMode: .fit)

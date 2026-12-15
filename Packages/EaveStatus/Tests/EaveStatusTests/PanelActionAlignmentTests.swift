@@ -333,7 +333,7 @@ final class PanelActionAlignmentTests: XCTestCase {
     }
 
     private func render<V: View>(_ view: V) throws -> SummaryActionAlignmentProbe {
-        let suite = "EaveStatusTests.PanelActionAlignment.\(UUID().uuidString)"
+        let suite = "StatusTrioCoreTests.PanelActionAlignment.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removeTestSuite(named: suite) }
         let localization = Localization(defaults: defaults, preferredLanguages: ["en"])
@@ -355,7 +355,7 @@ final class PanelActionAlignmentTests: XCTestCase {
     }
 
     private func makeVolumeState() throws -> VolumePanelState {
-        let suite = "EaveStatusTests.VolumeActionAlignment.\(UUID().uuidString)"
+        let suite = "StatusTrioCoreTests.VolumeActionAlignment.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removeTestSuite(named: suite) }
         let localization = Localization(defaults: defaults, preferredLanguages: ["en"])
@@ -379,7 +379,7 @@ final class PanelActionAlignmentTests: XCTestCase {
     }
 
     private func makeEmptyVolumeState() throws -> VolumePanelState {
-        let suite = "EaveStatusTests.EmptyVolumeActionAlignment.\(UUID().uuidString)"
+        let suite = "StatusTrioCoreTests.EmptyVolumeActionAlignment.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removeTestSuite(named: suite) }
         let localization = Localization(defaults: defaults, preferredLanguages: ["en"])
@@ -397,7 +397,7 @@ final class PanelActionAlignmentTests: XCTestCase {
     }
 
     private func makeAudioInputState(hasDevice: Bool) throws -> AudioInputPanelState {
-        let suite = "EaveStatusTests.AudioInputActionAlignment.\(UUID().uuidString)"
+        let suite = "StatusTrioCoreTests.AudioInputActionAlignment.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removeTestSuite(named: suite) }
         let localization = Localization(defaults: defaults, preferredLanguages: ["en"])

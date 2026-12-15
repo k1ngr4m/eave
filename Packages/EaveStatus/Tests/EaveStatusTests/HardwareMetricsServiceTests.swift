@@ -10,6 +10,24 @@ final class HardwareMetricsServiceTests: XCTestCase {
         func advance(_ interval: TimeInterval) { date = date.addingTimeInterval(interval) }
     }
 
+    /// Reader whose answer the test swaps between phases; the closure runs on the
+    /// sampler queue, so the value is lock-protected.
+    private final class SnapshotBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: HardwareMetricsSnapshot
+
+        init(_ snapshot: HardwareMetricsSnapshot) { stored = snapshot }
+
+        var snapshot: HardwareMetricsSnapshot {
+            get { lock.lock(); defer { lock.unlock() }; return stored }
+            set { lock.lock(); stored = newValue; lock.unlock() }
+        }
+
+        func reader() -> HardwareMetricsService.Reader {
+            { _, _ in self.snapshot }
+        }
+    }
+
     /// Thread-safe recorder for reads and their continuations, so the @Sendable
     /// reader closure can hand control back to the test without capturing a
     /// mutable local.
@@ -95,6 +113,93 @@ final class HardwareMetricsServiceTests: XCTestCase {
         for _ in 0..<count { await Task.yield() }
     }
 
+    /// Lets the service's detached read task run until `condition` holds.
+    private func waitUntil(_ condition: @escaping () -> Bool,
+                           file: StaticString = #filePath,
+                           line: UInt = #line) async {
+        for _ in 0..<400 {
+            await Task.yield()
+            if condition() { return }
+        }
+        XCTFail("condition not met", file: file, line: line)
+    }
+
+    func testRemovingAHistorySeriesDoesNotRecordItsLaterLiveSamples() {
+        let monitor = HardwareMonitorObservable()
+        let t = Date(timeIntervalSince1970: 1_000)
+        func push(_ seconds: TimeInterval) {
+            let now = t.addingTimeInterval(seconds)
+            monitor.update(.init(samples: [
+                .networkDownload: .init(value: 1_000, unit: .bytesPerSecond, sampledAt: now,
+                                        source: .network, availability: .measured)
+            ]), now: now)
+        }
+
+        push(0)
+        XCTAssertEqual(monitor.historyRowsForDetail.last?.values[.networkDownload], 1_000)
+        monitor.retainHistory(metrics: [.cpuUsage])
+        push(1)
+        XCTAssertEqual(monitor.snapshot.networkDownload.value, 1_000, "live menu-bar data is unaffected")
+        XCTAssertTrue(monitor.historyRowsForDetail.isEmpty)
+        monitor.retainHistory(metrics: [.networkDownload])
+        push(2)
+        XCTAssertEqual(monitor.historyRowsForDetail.last?.values[.networkDownload], 1_000)
+    }
+
+    func testVolumeTopologyRefreshesOnlyActiveCapacityDemand() async {
+        let clock = Clock()
+        let recorder = Recorder()
+        let service = HardwareMetricsService(automaticScheduling: false,
+                                             now: { clock.date },
+                                             reader: recorder.countingReader(usage: 1))
+        defer { service.stopAll() }
+        service.diskTopologyDidChange()
+        XCTAssertFalse(service.isAwaitingReadForTesting)
+        service.begin(.panel, metrics: [.diskRead, .diskUsedBytes, .networkDownload])
+        await waitUntil { recorder.calls.count == 1 && !service.isAwaitingReadForTesting }
+        service.diskTopologyDidChange()
+        await waitUntil { recorder.calls.count == 2 && !service.isAwaitingReadForTesting }
+        XCTAssertEqual(recorder.calls.last, [.diskUsedBytes])
+    }
+
+    func testPressureReadingHonoursItsWidenedFreshnessWindow() {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        var reading = MemoryPressureReading(level: .normal, percent: 6, sampledAt: start)
+        XCTAssertFalse(reading.isFresh(at: start.addingTimeInterval(9)))
+        reading.freshnessWindow = 40
+        XCTAssertTrue(reading.isFresh(at: start.addingTimeInterval(30)))
+        XCTAssertFalse(reading.isFresh(at: start.addingTimeInterval(41)))
+    }
+
+    func testSlowMemoryCadenceKeepsThePressureReadingFreshBetweenReads() async {
+        let clock = Clock()
+        let service = HardwareMetricsService(
+            automaticScheduling: false,
+            now: { clock.date },
+            reader: { ids, date in
+                var snapshot = HardwareMetricsSnapshot()
+                if ids.contains(.memoryPressure) {
+                    snapshot.memoryPressure = MemoryPressureReading(
+                        level: .normal, percent: 6, sampledAt: date)
+                }
+                return snapshot
+            }
+        )
+        service.cadenceProvider = { collector, _ in
+            collector == .memory ? 20 : 2
+        }
+        service.begin(.menuBarArc, metrics: [.memoryPressure])
+        await waitUntil { service.observable.snapshot.memoryPressure?.percent == 6 }
+        defer { service.end(.menuBarArc) }
+
+        let reading = service.observable.snapshot.memoryPressure
+        XCTAssertEqual(reading?.percent, 6)
+        XCTAssertGreaterThan(reading?.freshnessWindow ?? 0, 8,
+                             "a 20 s cadence must keep the reading fresh for the whole interval")
+        XCTAssertTrue(reading?.isFresh(at: clock.date.addingTimeInterval(19)) ?? false)
+        XCTAssertFalse(reading?.isFresh(at: clock.date.addingTimeInterval(40)) ?? true)
+    }
+
     func testBackgroundSamplesPopulateHistoryAndSurvivePanelHandoff() async {
         let clock = Clock()
         let recorder = Recorder()
@@ -159,8 +264,8 @@ final class HardwareMetricsServiceTests: XCTestCase {
         XCTAssertEqual(service.currentTickIntervalForTesting, 4,
                        "sensors alone need only wake every 4s")
         service.begin(.menuBarArc, metrics: [.cpuUsage])
-        XCTAssertEqual(service.currentTickIntervalForTesting, 2,
-                       "a 2s usage consumer raises the loop frequency")
+        XCTAssertEqual(service.currentTickIntervalForTesting, 1,
+                       "CPU usage supports a 1s floor when a consumer needs it")
         service.end(.menuBarArc)
         XCTAssertEqual(service.currentTickIntervalForTesting, 4)
         service.stopAll()
@@ -218,6 +323,39 @@ final class HardwareMetricsServiceTests: XCTestCase {
         XCTAssertEqual(recorder.calls.count, 3)
         XCTAssertTrue(recorder.calls[2].contains(.cpuTemperature))
         XCTAssertTrue(recorder.calls[2].contains(.fanRPM(index: 0)))
+        service.stopAll()
+    }
+
+    func testCPUDetailFrequencyUsesItsOwnCadence() async {
+        let clock = Clock()
+        let recorder = Recorder()
+        let service = HardwareMetricsService(
+            automaticScheduling: false,
+            now: { clock.date },
+            reader: recorder.countingReader(usage: 10))
+        service.cadenceProvider = { collector, _ in
+            switch collector {
+            case .cpuUsage: return 2
+            case .cpuFrequency: return 10
+            case .temperature: return 4
+            default: return 0
+            }
+        }
+        service.begin(.panel, metrics: HardwareMetricsService.detailMetricIDs(for: .cpu))
+        await awaitSettled(service, recorderCalls: { recorder.calls.count }, expected: 1)
+        XCTAssertTrue(recorder.calls[0].contains(.cpuFrequency))
+
+        clock.advance(2)
+        service.refreshIfNeeded(forceFamilies: [])
+        await awaitSettled(service, recorderCalls: { recorder.calls.count }, expected: 2)
+        XCTAssertFalse(recorder.calls[1].contains(.cpuFrequency),
+                       "a CPU-usage tick must not refresh the P/E frequency")
+
+        clock.advance(8)
+        service.refreshIfNeeded(forceFamilies: [])
+        await awaitSettled(service, recorderCalls: { recorder.calls.count }, expected: 3)
+        XCTAssertTrue(recorder.calls[2].contains(.cpuFrequency),
+                      "the frequency job's own cadence must still refresh it")
         service.stopAll()
     }
 
@@ -309,6 +447,56 @@ final class HardwareMetricsServiceTests: XCTestCase {
         await drain()
         XCTAssertNil(service.observable.snapshot.cpuUsage.value)
         XCTAssertFalse(service.isRunning)
+    }
+
+    func testDisplayWakeOnlyRecoversParkedSamplingAndDoesNotRepeatForPairedSystemWake() async {
+        let clock = Clock()
+        let recorder = Recorder()
+        let service = HardwareMetricsService(automaticScheduling: false,
+                                             now: { clock.date },
+                                             reader: recorder.countingReader(usage: 1))
+        defer { service.stopAll() }
+        let instant = ContinuousClock().now
+        service.begin(.menuBarCenter, metrics: [.cpuUsage])
+        await waitUntil { recorder.calls.count == 1 && !service.isAwaitingReadForTesting }
+
+        service.wake(from: .display, at: instant)
+        XCTAssertFalse(service.isAwaitingReadForTesting, "ordinary screen wake does not request a sample")
+        XCTAssertEqual(recorder.calls.count, 1)
+
+        service.sleep()
+        service.wake(from: .display, at: instant + .seconds(1))
+        XCTAssertFalse(service.isAsleep)
+        await waitUntil { recorder.calls.count == 2 && !service.isAwaitingReadForTesting }
+
+        service.wake(from: .system, at: instant + .seconds(2))
+        XCTAssertFalse(service.isAwaitingReadForTesting, "paired wake does not reset the resumed sampler")
+        XCTAssertEqual(recorder.calls.count, 2)
+
+        service.wake(from: .system, at: instant + .seconds(10))
+        await waitUntil { recorder.calls.count == 3 && !service.isAwaitingReadForTesting }
+    }
+
+    func testNewSleepClearsPendingDisplayWakePair() async {
+        let clock = Clock()
+        let recorder = Recorder()
+        let service = HardwareMetricsService(automaticScheduling: false,
+                                             now: { clock.date },
+                                             reader: recorder.countingReader(usage: 1))
+        defer { service.stopAll() }
+        let instant = ContinuousClock().now
+        service.begin(.menuBarCenter, metrics: [.cpuUsage])
+        await waitUntil { recorder.calls.count == 1 && !service.isAwaitingReadForTesting }
+        service.sleep()
+        service.wake(from: .display, at: instant)
+        await waitUntil { recorder.calls.count == 2 && !service.isAwaitingReadForTesting }
+
+        service.sleep()
+        service.wake(from: .system, at: instant + .seconds(1))
+        await waitUntil { recorder.calls.count == 3 && !service.isAwaitingReadForTesting }
+        service.wake(from: .display, at: instant + .seconds(2))
+        XCTAssertFalse(service.isAwaitingReadForTesting)
+        XCTAssertEqual(recorder.calls.count, 3)
     }
 
     func testWakeWithoutConsumersDoesNotRead() async {
@@ -577,27 +765,83 @@ final class HardwareMetricsServiceTests: XCTestCase {
 
 
 
-    func testPanelDemandUsesConfiguredCadence() async {
+    func testCollectorCadenceIsSharedByEveryDemand() async {
         let clock = Clock()
         let service = HardwareMetricsService(automaticScheduling: false, now: { clock.date }, reader: { _, _ in .empty })
-        service.panelCadenceProvider = { _ in 5 }
+        service.cadenceProvider = { _, _ in 5 }
         service.begin(.panel, metrics: [.networkDownload])
-        XCTAssertEqual(service.currentTickIntervalForTesting, 5, "panel-open cadence is configurable")
+        XCTAssertEqual(service.currentTickIntervalForTesting, 5)
         service.begin(.menuBarArc, metrics: [.networkDownload])
-        XCTAssertEqual(service.currentTickIntervalForTesting, 1, "a second consumer keeps the fast cadence")
+        XCTAssertEqual(service.currentTickIntervalForTesting, 5,
+                       "a second consumer shares the collector cadence instead of speeding it up")
         service.end(.menuBarArc)
         XCTAssertEqual(service.currentTickIntervalForTesting, 5)
         service.stopAll()
     }
 
-    func testBackgroundDemandUsesConfiguredCadence() async {
+    func testForegroundAndBackgroundCadencesAreContextual() async {
+        let clock = Clock()
+        let service = HardwareMetricsService(
+            automaticScheduling: false,
+            now: { clock.date },
+            reader: { _, _ in .empty })
+        service.cadenceProvider = { collector, context in
+            guard collector == .cpuUsage else { return 0 }
+            return context == .foreground ? 1 : 5
+        }
+
+        service.begin(.menuBarArc, metrics: [.cpuUsage])
+        XCTAssertEqual(service.intervalForTesting(.cpuUsage), 5,
+                       "menu bar alone uses the background cadence")
+
+        service.begin(.panel, metrics: [.cpuUsage])
+        XCTAssertEqual(service.intervalForTesting(.cpuUsage), 1,
+                       "panel plus menu bar uses the faster of both targets")
+
+        service.end(.panel)
+        XCTAssertEqual(service.intervalForTesting(.cpuUsage), 5)
+        service.stopAll()
+    }
+
+    func testMenuBarOnlyCollectorKeepsBackgroundCadenceWhilePanelIsOpen() async {
+        let clock = Clock()
+        let service = HardwareMetricsService(
+            automaticScheduling: false,
+            now: { clock.date },
+            reader: { _, _ in .empty })
+        service.cadenceProvider = { collector, context in
+            guard collector == .cpuUsage else { return 0 }
+            return context == .foreground ? 1 : 5
+        }
+        service.begin(.panel, metrics: [.networkDownload])
+        service.begin(.menuBarArc, metrics: [.cpuUsage])
+        XCTAssertEqual(service.intervalForTesting(.cpuUsage), 5,
+                       "panel is open, but only the menu bar consumes CPU")
+        service.stopAll()
+    }
+
+    func testCPUUsageCanActuallyScheduleAtOneSecond() async {
+        let clock = Clock()
+        let service = HardwareMetricsService(
+            automaticScheduling: false,
+            now: { clock.date },
+            reader: { _, _ in .empty })
+        service.cadenceProvider = { collector, context in
+            collector == .cpuUsage && context == .foreground ? 1 : 0
+        }
+        service.begin(.panel, metrics: [.cpuUsage])
+        XCTAssertEqual(service.intervalForTesting(.cpuUsage), 1)
+        service.stopAll()
+    }
+
+    func testBackgroundDemandSharesTheCollectorCadence() async {
         let clock = Clock()
         let service = HardwareMetricsService(automaticScheduling: false, now: { clock.date }, reader: { _, _ in .empty })
-        service.backgroundCadenceProvider = { _ in 30 }
+        service.cadenceProvider = { _, _ in 30 }
         service.begin(.background, metrics: [.networkDownload])
         XCTAssertEqual(service.currentTickIntervalForTesting, 30)
         service.begin(.panel, metrics: [.networkDownload])
-        XCTAssertEqual(service.currentTickIntervalForTesting, 1, "an open panel overrides background cadence")
+        XCTAssertEqual(service.currentTickIntervalForTesting, 30)
         service.end(.panel)
         XCTAssertEqual(service.currentTickIntervalForTesting, 30)
         service.stopAll()
@@ -630,7 +874,7 @@ final class HardwareMetricsServiceTests: XCTestCase {
         await awaitReadingStarted(recorder)
         XCTAssertEqual(recorder.calls, [[.memoryPressure]])
         guard let first = recorder.continuations.first else { return XCTFail("first sample missing") }
-        first.resume(returning: .init(memoryPressure: .init(level: .normal, sampledAt: clock.date)))
+        first.resume(returning: .init(memoryPressure: .init(level: .normal, percent: nil, sampledAt: clock.date)))
         await awaitSettled(service, recorder)
         XCTAssertEqual(service.observable.snapshot.memoryPressure?.level, .normal)
 
@@ -645,7 +889,7 @@ final class HardwareMetricsServiceTests: XCTestCase {
 
         service.end(.menuBarArc)
         XCTAssertNil(service.observable.snapshot.memoryPressure)
-        recorder.continuations[1].resume(returning: .init(memoryPressure: .init(level: .critical, sampledAt: clock.date)))
+        recorder.continuations[1].resume(returning: .init(memoryPressure: .init(level: .critical, percent: nil, sampledAt: clock.date)))
         await awaitSettled(service, recorder)
         XCTAssertFalse(service.isRunning)
         XCTAssertNil(service.observable.snapshot.memoryPressure)
@@ -672,6 +916,24 @@ final class HardwareMetricsServiceTests: XCTestCase {
         service.stopAll()
     }
 
+    func testBackgroundDiskCapacityIsCappedAtSixtySeconds() async {
+        let clock = Clock()
+        let recorder = Recorder()
+        let service = HardwareMetricsService(automaticScheduling: false,
+                                             now: { clock.date },
+                                             reader: recorder.countingReader(usage: 0))
+        service.cadenceProvider = { collector, _ in
+            collector == .diskCapacity ? 15 : 2
+        }
+        service.begin(.menuBarCenter, metrics: [.diskUsedBytes])
+        XCTAssertEqual(service.intervalForTesting(.diskUsedBytes), 60,
+                       "menu-bar capacity reads are a slow background metric")
+        service.begin(.panel, metrics: [.diskUsedBytes])
+        XCTAssertEqual(service.intervalForTesting(.diskUsedBytes), 15,
+                       "the visible panel restores the configured foreground cadence")
+        service.stopAll()
+    }
+
     /// A fast CPU icon (2 s) must not speed up disk I/O that only the slow panel
     /// (5 s) asked for, while the shared CPU metric follows the icon.
     func testSharedCPUAndIndependentPanelDeadlines() async {
@@ -679,39 +941,46 @@ final class HardwareMetricsServiceTests: XCTestCase {
         let recorder = Recorder()
         let service = HardwareMetricsService(automaticScheduling: false, now: { clock.date },
                                              reader: recorder.countingReader(usage: 10))
-        service.panelCadenceProvider = { _ in 5 }
+        service.cadenceProvider = { collector, _ in
+            switch collector {
+            case .cpuUsage: return 2
+            case .diskThroughput: return 5
+            case .temperature: return 3
+            default: return 1
+            }
+        }
         service.begin(.menuBarArc, metrics: [.cpuUsage])
         service.begin(.dock, metrics: [.cpuUsage])
         service.begin(.panel, metrics: [.cpuUsage, .diskRead, .diskWrite])
 
         XCTAssertEqual(service.intervalForTesting(.cpuUsage), 2,
-                       "a 2 s icon consumer keeps the shared CPU metric fast")
+                       "CPU follows its configured collector cadence")
         XCTAssertEqual(service.intervalForTesting(.diskRead), 5,
-                       "disk is only read by the 5 s panel")
+                       "disk follows its own collector cadence")
         XCTAssertEqual(service.currentTickIntervalForTesting, 2)
         service.stopAll()
 
-        // A slow panel sensor that no icon needs stays at the panel cadence even
-        // while an unrelated fast metric is also demanded.
-        service.panelCadenceProvider = { _ in 3 }
         service.begin(.panel, metrics: [.cpuTemperature])
         service.begin(.menuBarCenter, metrics: [.networkDownload])
         XCTAssertEqual(service.intervalForTesting(.cpuTemperature), 4,
-                       "a 3 s panel cannot push a 4 s sensor faster")
+                       "a 3 s preference never pushes a 4 s sensor faster than its floor")
         XCTAssertEqual(service.intervalForTesting(.networkDownload), 1)
         service.stopAll()
     }
+
 
     func testSwitchingDetailDropsLatePayloadFromPreviousPage() async {
         let clock = Clock()
         let recorder = Recorder()
         let service = HardwareMetricsService(automaticScheduling: false, now: { clock.date },
                                              reader: recorder.waitingReader())
-        service.begin(.panel, metrics: [.gpuUsage, .memoryUsage])
+        service.begin(.panel, metrics: [.gpuUsage, .cpuUsage])
         await awaitReadingStarted(recorder)
 
+        // Switch to CPU: unlike memory it prefetches nothing, so the assertion
+        // isolates the late GPU payload.
         service.setDetailDemand(.gpu)
-        service.setDetailDemand(.memory)
+        service.setDetailDemand(.cpu)
         var late = HardwareMetricsSnapshot.empty
         late.gpuDetail = GPUDetailReading(deviceName: "Apple M3 Max", usage: 37,
                                           rendererUtilization: 42, tilerUtilization: 35,
@@ -721,7 +990,7 @@ final class HardwareMetricsServiceTests: XCTestCase {
 
         XCTAssertNil(service.observable.snapshot.gpuDetail,
                      "a read started for the previous detail must not restore its payload")
-        XCTAssertNil(service.observable.snapshot.memoryDetail)
+        XCTAssertNil(service.observable.snapshot.cpuDetail)
         if recorder.calls.count > 1, recorder.continuations.count > 1 {
             recorder.continuations[1].resume(returning: .empty)
             await drain()
@@ -772,4 +1041,108 @@ final class HardwareMetricsServiceTests: XCTestCase {
         XCTAssertTrue(service.demands.isEmpty)
         service.stopAll()
     }
+
+    func testDetailPayloadCacheRestoresAcrossPageSwitches() async {
+        let clock = Clock()
+        let box = SnapshotBox(.empty)
+        let service = HardwareMetricsService(automaticScheduling: false,
+                                             now: { clock.date },
+                                             reader: box.reader())
+        service.begin(.panel, metrics: [.diskRead, .diskWrite, .memoryUsage])
+        await drain()
+
+        let disk = DiskDetailReading(capacity: nil,
+                                     readBytesPerSecond: 12,
+                                     writeBytesPerSecond: 34,
+                                     volumes: [],
+                                     volumeSpeeds: [:],
+                                     sampledAt: clock.date)
+        box.snapshot = HardwareMetricsSnapshot(diskDetail: disk)
+        service.setDetailDemand(.disk)
+        service.forceRefresh()
+        await waitUntil { service.observable.snapshot.diskDetail?.readBytesPerSecond == 12 }
+        XCTAssertEqual(service.observable.snapshot.diskDetail?.readBytesPerSecond, 12)
+
+        let memory = MemoryDetailReading(percent: 44.5,
+                                         usedBytes: 61,
+                                         totalBytes: 100,
+                                         appBytes: 31,
+                                         wiredBytes: 20,
+                                         compressedBytes: 10,
+                                         cachedBytes: 5,
+                                         swapUsedBytes: 1,
+                                         swapTotalBytes: 2,
+                                         pressure: .normal,
+                                         sampledAt: clock.date)
+        box.snapshot = HardwareMetricsSnapshot(memoryDetail: memory)
+        service.setDetailDemand(.memory)
+        XCTAssertNil(service.observable.snapshot.diskDetail,
+                     "switching pages must not leave the previous payload visible")
+        service.forceRefresh()
+        await waitUntil { service.observable.snapshot.memoryDetail?.percent == 44.5 }
+
+        service.setDetailDemand(.disk)
+        XCTAssertEqual(service.observable.snapshot.diskDetail?.readBytesPerSecond, 12,
+                       "switching back must paint the retained disk payload immediately")
+        XCTAssertEqual(service.observable.panelSnapshot.diskDetail?.readBytesPerSecond, 12,
+                       "the panel copy gets the same retained payload")
+    }
+
+    func testDetailCacheIsDroppedAfterItsLifetime() async {
+        let clock = Clock()
+        let box = SnapshotBox(.empty)
+        let service = HardwareMetricsService(automaticScheduling: false,
+                                             now: { clock.date },
+                                             reader: box.reader())
+        service.begin(.panel, metrics: [.diskRead, .diskWrite, .memoryUsage])
+        await drain()
+
+        box.snapshot = HardwareMetricsSnapshot(diskDetail: DiskDetailReading(
+            capacity: nil,
+            readBytesPerSecond: 12,
+            writeBytesPerSecond: 34,
+            volumes: [],
+            volumeSpeeds: [:],
+            sampledAt: clock.date))
+        service.setDetailDemand(.disk)
+        service.forceRefresh()
+        await waitUntil { service.observable.snapshot.diskDetail?.readBytesPerSecond == 12 }
+
+        service.setDetailDemand(.memory)
+        clock.advance(HardwareDetailPayload.cacheLifetime + 1)
+        service.setDetailDemand(.disk)
+        XCTAssertNotEqual(service.observable.snapshot.diskDetail?.readBytesPerSecond, 12,
+                          "a payload older than the cache lifetime must not be restored")
+    }
+
+    /// Opening a detail page used to force a read of every demanded metric.
+    /// That re-read temperatures off-cadence and queried IOAccelerator again
+    /// right after a scheduled read, which reports GPU utilisation as 0%
+    /// because the counter covers the interval since the previous query.
+    func testOpeningDetailDoesNotRereadScheduledMetrics() async {
+        let clock = Clock()
+        let recorder = Recorder()
+        let service = HardwareMetricsService(automaticScheduling: false, now: { clock.date },
+                                             reader: recorder.waitingReader())
+        service.begin(.panel, metrics: [.gpuUsage, .gpuTemperature, .cpuUsage])
+        await awaitReadingStarted(recorder)
+        recorder.continuations[0].resume(returning: .empty)
+        await drain()
+
+        service.setDetailDemand(.gpu)
+        await drain(40)
+        XCTAssertEqual(recorder.calls.count, 1,
+                       "opening the GPU page must not re-read temperature or GPU utilisation")
+
+        // The page still receives its structured payload on the next scheduled
+        // tick; only the out-of-cadence read is gone.
+        clock.advance(service.intervalForTesting(.gpuUsage))
+        service.refreshIfNeeded(forceFamilies: [])
+        await awaitReadingStarted(recorder, count: 2)
+        XCTAssertEqual(recorder.calls.count, 2)
+        recorder.continuations[1].resume(returning: .empty)
+        await drain()
+        service.stopAll()
+    }
+
 }

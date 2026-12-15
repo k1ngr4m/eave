@@ -406,6 +406,10 @@ class DynamicIslandViewModel: NSObject, ObservableObject {
 
     func open(target: NotchViews? = nil) {
         if notchState == .closed {
+            let frontmost = NSWorkspace.shared.frontmostApplication
+            let isEave = frontmost?.processIdentifier == NSRunningApplication.current.processIdentifier
+            appToRestoreOnClose = isEave ? nil : frontmost
+
             coordinator.calendarDate = Date()
             coordinator.calendarShowsWeek = true
             coordinator.calendarRevealEventID = nil
@@ -480,7 +484,11 @@ class DynamicIslandViewModel: NSObject, ObservableObject {
         notchSize = notchState == .closed ? closedNotchSize : calculateDynamicNotchSize()
     }
 
+    /// The app that was frontmost when the notch opened, given the keyboard back on close (#386).
+    private var appToRestoreOnClose: NSRunningApplication?
+
     func close() {
+        returnKeyboardFocusIfNeeded()
         let targetSize = getClosedNotchSize(screen: screen)
         notchSize = targetSize
         closedNotchSize = targetSize
@@ -488,6 +496,24 @@ class DynamicIslandViewModel: NSObject, ObservableObject {
         coordinator.codexDetailPresented = false
         resetScrollGestureSuppression()
         resetAutoCloseSuppression()
+    }
+
+    private func returnKeyboardFocusIfNeeded() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.returnKeyboardFocusIfNeeded() }
+            return
+        }
+        let app = appToRestoreOnClose
+        appToRestoreOnClose = nil
+        guard let app, !app.isTerminated,
+              let keyWindow = NSApp.keyWindow as? DynamicIslandWindow,
+              keyWindow.notchViewModel === self
+        else { return }
+
+        if NSApp.isActive {
+            NSApp.yieldActivation(to: app)
+        }
+        app.activate()
     }
 
     func closeForLockScreen() {

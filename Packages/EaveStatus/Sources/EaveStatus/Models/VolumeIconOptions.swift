@@ -1,22 +1,21 @@
-// Modified for Eave menu-bar integration (2026-10-12); upstream Status Trio, Apache-2.0.
 import Foundation
 
-enum VolumeDisplayStyle: String, CaseIterable, Identifiable, Codable, Sendable {
+public enum VolumeDisplayStyle: String, CaseIterable, Identifiable, Codable, Sendable {
     case dots
     case arc
 
-    var id: String { rawValue }
+    public var id: String { rawValue }
 }
 
-struct VolumeIconOptions: Equatable, Hashable, Sendable {
-    let displayStyle: VolumeDisplayStyle
-    let ringStrokeScale: Double
+public struct VolumeIconOptions: Equatable, Hashable, Sendable {
+    public let displayStyle: VolumeDisplayStyle
+    public let ringStrokeScale: Double
 
     /// Kept in step with the stroke-style default so tuning the enum cannot
     /// silently desynchronise `.standard`, the previews, and the icon guide.
-    static let defaultRingStrokeScale: Double = RingStrokeStyle.regular.scale
+    public static let defaultRingStrokeScale: Double = RingStrokeStyle.regular.scale
 
-    static let standard = VolumeIconOptions(displayStyle: .dots, ringStrokeScale: defaultRingStrokeScale)
+    public static let standard = VolumeIconOptions(displayStyle: .dots, ringStrokeScale: defaultRingStrokeScale)
 
     /// Scale applied to the discrete dots' radius.
     ///
@@ -26,11 +25,11 @@ struct VolumeIconOptions: Equatable, Hashable, Sendable {
     /// pixel) and push the lowest dot against the canvas edge, so the radius
     /// follows the setting at half strength and keeps the dots readable as
     /// separate marks.
-    var dotRadiusScale: Double {
+    public var dotRadiusScale: Double {
         1 + (ringStrokeScale - 1) * 0.5
     }
 
-    init(
+    public init(
         displayStyle: VolumeDisplayStyle = .dots,
         ringStrokeScale: Double = defaultRingStrokeScale
     ) {

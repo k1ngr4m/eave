@@ -50,7 +50,16 @@ final class LLMUsageManager: ObservableObject {
         }
     }
 
-    private static let allProviders: [UsageProvider] = [ClaudeUsageProvider(), CodexUsageProvider(), CursorUsageProvider(), AntigravityUsageProvider(), NewAPIUsageProvider()]
+    private static let allProviders: [UsageProvider] = [
+        ClaudeUsageProvider(),
+        CodexUsageProvider(),
+        CursorUsageProvider(),
+        CopilotUsageProvider(),
+        AntigravityUsageProvider(),
+        NewAPIUsageProvider(),
+        OpenRouterUsageProvider(),
+        DeepSeekUsageProvider()
+    ]
 
     private var enabledProviders: [UsageProvider] {
         if let injectedProviders { return injectedProviders }

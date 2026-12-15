@@ -162,9 +162,7 @@ final class StatusPanelRouteTests: XCTestCase {
         panel.prepareForPresentation()
 
         XCTAssertEqual(panel.route, .summary)
-        // Eave: the summary row shares the collector while the popover is up, so
-        // what must stay closed here is the details page, not the collector.
-        XCTAssertFalse(fixture.store.isBatteryDetailsPageOpen)
+        XCTAssertFalse(fixture.store.batteryDetails.isActive)
 
         panel.stop()
         fixture.store.setPopoverVisible(false)
@@ -200,9 +198,7 @@ final class StatusPanelRouteTests: XCTestCase {
         panel.prepareForPresentation()
 
         XCTAssertEqual(panel.route, .summary)
-        // Eave: the summary row shares the collector while the popover is up, so
-        // what must stay closed here is the details page, not the collector.
-        XCTAssertFalse(fixture.store.isBatteryDetailsPageOpen)
+        XCTAssertFalse(fixture.store.batteryDetails.isActive)
 
         panel.stop()
         fixture.store.setPopoverVisible(false)

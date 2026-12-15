@@ -3,8 +3,23 @@ import Foundation
 
 typealias IconSceneMapper = @MainActor (
     IconPresentationInputs,
-    IconPresentationConfiguration
-) -> IconSceneState
+    IconPresentationConfiguration,
+    IconConfigurationV1,
+    IconSlotBindingsV1?
+) -> IconSceneMapping
+
+/// Scene plus the source demand that produced it. The demand travels with the
+/// scene so the host never re-derives it from pixels or from a possibly stale
+/// persisted configuration.
+struct IconSceneMapping: Equatable, Sendable {
+    var scene: IconSceneState
+    var demand: IconPresentationDemand = .none
+
+    init(scene: IconSceneState, demand: IconPresentationDemand = .none) {
+        self.scene = scene
+        self.demand = demand
+    }
+}
 
 @MainActor
 protocol IconPresentationScheduling: AnyObject {
@@ -40,12 +55,43 @@ struct IconPresentationSettings: Equatable, Sendable {
     let configuration: IconPresentationConfiguration
     let menuBarSize: Double
     let testsChargingEffect: Bool
+    /// The V1 icon configuration this settings snapshot was built from.
+    ///
+    /// The merged runtime renders through `IconCompositionResolver`, which needs
+    /// the V1 schema. Carrying it in the published settings (rather than reading
+    /// the store from inside `mapScene`) keeps the scene and the settings that
+    /// produced it in the same snapshot, so a settings change is rendered once
+    /// instead of showing a stale scene first.
+    var iconConfiguration: IconConfigurationV1 = .classic
+    /// Runtime-only icon options carried in the same snapshot as the appearance
+    /// they were derived from. Using this (instead of reading the store inside
+    /// `resolveInputs`) avoids the `@Published` willSet race that made a live
+    /// change publish the *previous* value one step late.
+    var runtimeOptions: IconPresentationRuntimeOptions? = nil
+    /// The versioned plugin bindings the scene renders from. `nil` keeps older
+    /// call sites and previews on the one-time migration from `iconConfiguration`.
+    var slotBindings: IconSlotBindingsV1? = nil
+    /// Delivered with the settings snapshot so colour/cap edits are read from the
+    /// value that produced this publication, not from the live store during
+    /// `@Published` willSet (which lags one edit).
+    var hardwareMetricColors: [HardwareMonitorMetric: IconRGBA] = [:]
+    var hardwareDownloadCapMbps: Double = 1000
+    var hardwareUploadCapMbps: Double = 100
 }
 
 struct IconPresentationOutput: Equatable, Sendable {
     let scene: IconSceneState
     var menuBarTestScene: IconSceneState? = nil
     let menuBarSize: Double
+    var demand: IconPresentationDemand = .none
+
+    /// Demand is published separately (even when the pixels are unchanged), so
+    /// equality for repaint deduplication deliberately ignores it.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.scene == rhs.scene
+            && lhs.menuBarTestScene == rhs.menuBarTestScene
+            && lhs.menuBarSize == rhs.menuBarSize
+    }
 }
 
 @MainActor
@@ -53,37 +99,39 @@ final class IconPresentationViewModel: ObservableObject {
     static let snapshotDebounceInterval: Duration = .milliseconds(500)
 
     @Published private(set) var output: IconPresentationOutput
-    /// The hardware metrics the current configuration needs sampled. Published
-    /// separately from the scene, because a metric can be demanded before its
-    /// first sample changes any pixel.
-    @Published private(set) var hardwareMetricDemand: Set<HardwareMetricID> = []
+    /// Live-source demand from the most recent resolution. Published even when
+    /// the scene is pixel-identical, because a different binding can need a
+    /// different watch or metric sample.
+    @Published private(set) var demand: IconPresentationDemand
+
+    /// Emits when a user interaction (settings change, input-source switch,
+    /// Power Mode control) repaints the icon. The host uses it to keep those
+    /// redraws immediate while gating background data to the UI refresh
+    /// interval.
+    var immediateUpdates: AnyPublisher<Void, Never> { immediateSubject.eraseToAnyPublisher() }
+    private let immediateSubject = PassthroughSubject<Void, Never>()
 
     private let snapshots: AnyPublisher<StatusSnapshot, Never>
     private let preferences: AnyPublisher<IconPresentationSettings, Never>
     private let inputSources: AnyPublisher<InputSourceDescriptor?, Never>
+    private let systemPowers: AnyPublisher<SystemPowerSample?, Never>
     private let highPowerModes: AnyPublisher<Bool, Never>
-    /// Hardware-metric ticks repaint the icon only while a hardware ring or a
-    /// metric bottom indicator is selected.
+    /// Hardware-metric ticks repaint the icon only while a hardware ring is on
+    /// screen; `resolveInputs` reads the live snapshot from the store.
     private let hardwareMetrics: AnyPublisher<HardwareMetricsSnapshot, Never>
-    /// The selected AirPods' battery reading, or `nil` while the ring has none
-    /// to draw. A reading repaints the ring it is the source of.
-    private let airPodsBatteries: AnyPublisher<AirPodsBatteryIconSnapshot?, Never>
-    /// Debounces warning / critical crossings for the hardware ring's colours.
-    private let hardwareTracker = HardwareRingStatusTracker()
     private let resolveInputs: @MainActor (StatusSnapshot) -> IconPresentationInputs
     private let mapScene: IconSceneMapper
     private let snapshotScheduler: any IconPresentationScheduling
     private var snapshotSubscription: AnyCancellable?
     private var preferencesSubscription: AnyCancellable?
     private var inputSourcesSubscription: AnyCancellable?
+    private var systemPowersSubscription: AnyCancellable?
     private var highPowerModesSubscription: AnyCancellable?
     private var hardwareMetricsSubscription: AnyCancellable?
-    private var airPodsBatteriesSubscription: AnyCancellable?
     private var latestSnapshot: StatusSnapshot
-    private var latestHardwareMetrics = HardwareMetricsSnapshot.empty
-    private var latestAirPodsBattery: AirPodsBatteryIconSnapshot?
     private var latestSettings: IconPresentationSettings
     private var latestInputSource: InputSourceDescriptor?
+    private var latestSystemPower: SystemPowerSample?
     private var latestHighPowerMode = false
     private var receivedSnapshotForStart = false
     private var receivedSettingsForStart = false
@@ -96,39 +144,38 @@ final class IconPresentationViewModel: ObservableObject {
         snapshots: AnyPublisher<StatusSnapshot, Never>,
         preferences: AnyPublisher<IconPresentationSettings, Never>,
         inputSources: AnyPublisher<InputSourceDescriptor?, Never> = Empty<InputSourceDescriptor?, Never>().eraseToAnyPublisher(),
+        systemPowers: AnyPublisher<SystemPowerSample?, Never> = Empty<SystemPowerSample?, Never>().eraseToAnyPublisher(),
         highPowerModes: AnyPublisher<Bool, Never> = Empty<Bool, Never>().eraseToAnyPublisher(),
         hardwareMetrics: AnyPublisher<HardwareMetricsSnapshot, Never> = Empty<HardwareMetricsSnapshot, Never>().eraseToAnyPublisher(),
-        airPodsBatteries: AnyPublisher<AirPodsBatteryIconSnapshot?, Never> = Empty<AirPodsBatteryIconSnapshot?, Never>().eraseToAnyPublisher(),
         resolveInputs: @escaping @MainActor (StatusSnapshot) -> IconPresentationInputs,
-        mapScene: @escaping IconSceneMapper = { inputs, configuration in
-            IconPresentationMapper.scene(inputs: inputs, configuration: configuration)
+        mapScene: @escaping IconSceneMapper = { inputs, configuration, _, _ in
+            IconSceneMapping(
+                scene: IconPresentationMapper.scene(inputs: inputs, configuration: configuration))
         },
         snapshotScheduler: any IconPresentationScheduling = TaskIconPresentationScheduler()
     ) {
         self.snapshots = snapshots
         self.preferences = preferences
         self.inputSources = inputSources
+        self.systemPowers = systemPowers
         self.highPowerModes = highPowerModes
         self.hardwareMetrics = hardwareMetrics
-        self.airPodsBatteries = airPodsBatteries
         self.resolveInputs = resolveInputs
         self.mapScene = mapScene
         self.snapshotScheduler = snapshotScheduler
         self.latestSnapshot = snapshot
         self.latestSettings = settings
-        // No reading has arrived yet, so a stand-in hardware ring is what shows.
-        self.hardwareMetricDemand = settings.configuration.demandedHardwareMetricIDs(airPodsAvailable: false)
-        // Every stored property is set, so the scene can be mapped for real.
-        self.output = IconPresentationOutput(
-            scene: IconSceneState(outerRing: nil, center: nil),
-            menuBarSize: settings.menuBarSize
-        )
-        self.output = output(
+        let initialOutput = Self.output(
             snapshot: snapshot,
             settings: settings,
             inputSource: nil,
-            isHighPowerMode: false
+            systemPower: nil,
+            isHighPowerMode: false,
+            resolveInputs: resolveInputs,
+            mapScene: mapScene
         )
+        self.output = initialOutput
+        self.demand = initialOutput.demand
     }
 
     func start() {
@@ -153,6 +200,11 @@ final class IconPresentationViewModel: ObservableObject {
                 self?.receive(deliveredInputSource)
             }
         }
+        systemPowersSubscription = systemPowers.sink { [weak self] deliveredSystemPower in
+            MainActor.assumeIsolated {
+                self?.receive(deliveredSystemPower)
+            }
+        }
         highPowerModesSubscription = highPowerModes.sink { [weak self] isHighPowerMode in
             MainActor.assumeIsolated {
                 self?.receive(highPowerMode: isHighPowerMode)
@@ -163,11 +215,15 @@ final class IconPresentationViewModel: ObservableObject {
                 self?.receive(hardwareMetrics: snapshot)
             }
         }
-        airPodsBatteriesSubscription = airPodsBatteries.sink { [weak self] snapshot in
-            MainActor.assumeIsolated {
-                self?.receive(airPodsBattery: snapshot)
-            }
-        }
+    }
+
+    /// Re-resolves the current snapshot without waiting for a settings or
+    /// snapshot publisher. Used when an external live package updates its
+    /// reading or the plugin registry changes.
+    func refresh() {
+        guard synchronizedStart else { return }
+        snapshotScheduler.cancel()
+        publishLatestOutput()
     }
 
     func stop() {
@@ -175,15 +231,15 @@ final class IconPresentationViewModel: ObservableObject {
         snapshotSubscription?.cancel()
         preferencesSubscription?.cancel()
         inputSourcesSubscription?.cancel()
+        systemPowersSubscription?.cancel()
         highPowerModesSubscription?.cancel()
         hardwareMetricsSubscription?.cancel()
-        airPodsBatteriesSubscription?.cancel()
         snapshotSubscription = nil
         preferencesSubscription = nil
         inputSourcesSubscription = nil
+        systemPowersSubscription = nil
         highPowerModesSubscription = nil
         hardwareMetricsSubscription = nil
-        airPodsBatteriesSubscription = nil
         receivedSnapshotForStart = false
         receivedSettingsForStart = false
         receivedInputSourceForStart = false
@@ -206,7 +262,6 @@ final class IconPresentationViewModel: ObservableObject {
 
     private func receive(_ settings: IconPresentationSettings) {
         latestSettings = settings
-        applyHardwareDemand(settings.configuration)
         if !receivedSettingsForStart {
             receivedSettingsForStart = true
             publishWhenStartInputsAreReady()
@@ -216,6 +271,7 @@ final class IconPresentationViewModel: ObservableObject {
 
         snapshotScheduler.cancel()
         publishLatestOutput()
+        immediateSubject.send()
     }
 
     /// Input-source changes land immediately, like settings and unlike the
@@ -239,58 +295,65 @@ final class IconPresentationViewModel: ObservableObject {
 
         snapshotScheduler.cancel()
         publishLatestOutput()
+        immediateSubject.send()
+    }
+
+    /// A power sample is not part of the startup handshake: the icon already
+    /// has a scene, and waiting for a hardware read would delay it. A sample
+    /// that lands later repaints the centre slot immediately.
+    private func receive(_ systemPower: SystemPowerSample?) {
+        latestSystemPower = systemPower
+        guard synchronizedStart else { return }
+        snapshotScheduler.cancel()
+        publishLatestOutput()
     }
 
     /// High Power Mode changes repaint immediately: the user just moved the
-    /// Power Mode control and the icon colour is the feedback (#235).
+    /// Power Mode control and the icon colour is the feedback.
     private func receive(highPowerMode: Bool) {
         latestHighPowerMode = highPowerMode
         guard synchronizedStart else { return }
         snapshotScheduler.cancel()
         publishLatestOutput()
+        immediateSubject.send()
     }
 
-    /// A hardware-metric tick repaints right away, but only while the scene
-    /// reads hardware metrics: the hardware ring or a metric bottom indicator.
-    /// Ticks from the status panel must not re-resolve a battery icon.
-    private func receive(hardwareMetrics snapshot: HardwareMetricsSnapshot) {
-        latestHardwareMetrics = snapshot
-        guard synchronizedStart, usesHardwareMetrics() else { return }
-        snapshotScheduler.cancel()
-        publishLatestOutput()
-    }
-
-    /// An AirPods reading arriving or going away changes the ring's source, so
-    /// it repaints at once while the AirPods ring is selected; otherwise the
-    /// icon never shows it and the reading is only kept for later.
-    private func receive(airPodsBattery snapshot: AirPodsBatteryIconSnapshot?) {
-        latestAirPodsBattery = snapshot
+    /// A hardware-metric tick re-resolves the icon whenever the current scene
+    /// actually demands hardware metrics — the hardware ring **or** a hardware
+    /// metric in the bottom indicator / another slot. Re-resolving only for the
+    /// ring made a metric bottom source wait for the next status-snapshot tick
+    /// (seconds) before it appeared. When nothing demands hardware metrics the
+    /// resolved scene is unchanged and `output` equality short-circuits anyway.
+    private func receive(hardwareMetrics: HardwareMetricsSnapshot) {
         guard synchronizedStart else { return }
-        applyHardwareDemand(latestSettings.configuration)
-        guard latestSettings.configuration.outerRingContent == .airPodsBattery else { return }
+        // Re-resolve when the hardware ring is selected (primary or fallback) or a
+        // hardware metric drives the bottom indicator or the centre. Panel/card
+        // ticks never re-parse an icon that draws the Mac battery / AirPods /
+        // other source.
+        let usesHardwareRing: Bool
+        let usesHardwareFooter: Bool
+        let usesHardwareCenter: Bool
+        if let bindings = latestSettings.slotBindings {
+            let ring = bindings.selection(for: .outerRing)
+            usesHardwareRing = ring.primary?.pluginID == "builtin.hardware-monitor"
+                || ring.fallback?.pluginID == "builtin.hardware-monitor"
+            let footer = bindings.selection(for: .footer)
+            usesHardwareFooter = footer.primary?.pluginID == "builtin.hardware-monitor"
+                || footer.fallback?.pluginID == "builtin.hardware-monitor"
+            let center = bindings.selection(for: .center)
+            usesHardwareCenter = center.primary?.pluginID == "builtin.hardware-monitor"
+                || center.fallback?.pluginID == "builtin.hardware-monitor"
+        } else {
+            let composition = latestSettings.iconConfiguration.composition
+            usesHardwareRing = composition.outerRing.primary == .hardwareMonitor
+                || composition.outerRing.fallback == .hardwareMonitor
+            usesHardwareFooter = latestSettings.runtimeOptions?.bottomIndicatorSource == .metric
+            usesHardwareCenter = composition.center.primary == .hardwareMetric
+                || composition.center.fallback == .hardwareMetric
+        }
+        guard usesHardwareRing || usesHardwareFooter || usesHardwareCenter else { return }
         snapshotScheduler.cancel()
         publishLatestOutput()
-    }
-
-    /// Whether the scene reads hardware samples right now. The hardware ring
-    /// kept as the AirPods ring's stand-in only reads them while it is shown.
-    private func usesHardwareMetrics() -> Bool {
-        !latestSettings.configuration
-            .demandedHardwareMetricIDs(airPodsAvailable: latestAirPodsBattery != nil).isEmpty
-    }
-
-    /// Keeps the sampling demand in step with what the scene shows. A scene
-    /// that stops reading hardware metrics also forgets its threshold history,
-    /// so a later ring does not start from stale warning / critical levels.
-    private func applyHardwareDemand(_ configuration: IconPresentationConfiguration) {
-        let demand = configuration.demandedHardwareMetricIDs(airPodsAvailable: latestAirPodsBattery != nil)
-        if demand != hardwareMetricDemand {
-            hardwareMetricDemand = demand
-        }
-        if demand.isEmpty {
-            hardwareTracker.reset()
-            latestHardwareMetrics = .empty
-        }
     }
 
     private func publishWhenStartInputsAreReady() {
@@ -301,41 +364,46 @@ final class IconPresentationViewModel: ObservableObject {
     }
 
     private func publishLatestOutput() {
-        let next = output(
+        let next = Self.output(
             snapshot: latestSnapshot,
             settings: latestSettings,
             inputSource: latestInputSource,
-            isHighPowerMode: latestHighPowerMode
+            systemPower: latestSystemPower,
+            isHighPowerMode: latestHighPowerMode,
+            resolveInputs: resolveInputs,
+            mapScene: mapScene
         )
+        if next.demand != demand { demand = next.demand }
         guard output != next else { return }
         output = next
     }
 
-    private func output(
+    private static func output(
         snapshot: StatusSnapshot,
         settings: IconPresentationSettings,
         inputSource: InputSourceDescriptor?,
-        isHighPowerMode: Bool
+        systemPower: SystemPowerSample?,
+        isHighPowerMode: Bool,
+        resolveInputs: @MainActor (StatusSnapshot) -> IconPresentationInputs,
+        mapScene: IconSceneMapper
     ) -> IconPresentationOutput {
-        let now = Date()
-        let levels = settings.configuration
-            .demandedHardwareMetricIDs(airPodsAvailable: latestAirPodsBattery != nil).isEmpty
-            ? [:]
-            : hardwareTracker.levels(
-                snapshot: latestHardwareMetrics,
-                configuration: settings.configuration.shownHardwareRingConfiguration ?? .default,
-                now: now
-            )
-        let scene = mapScene(
+        let mapping = mapScene(
             resolvedInputs(
                 snapshot: snapshot,
                 inputSource: inputSource,
+                systemPower: systemPower,
                 isHighPowerMode: isHighPowerMode,
-                hardwareRingLevels: levels,
-                now: now
+                settingsRuntimeOptions: settings.runtimeOptions,
+                hardwareMetricColors: settings.hardwareMetricColors,
+                hardwareDownloadCapMbps: settings.hardwareDownloadCapMbps,
+                hardwareUploadCapMbps: settings.hardwareUploadCapMbps,
+                resolveInputs: resolveInputs
             ),
-            settings.configuration
+            settings.configuration,
+            settings.iconConfiguration,
+            settings.slotBindings
         )
+        let scene = mapping.scene
         let menuBarTestScene: IconSceneState?
         if settings.testsChargingEffect {
             let projected = ChargingEffectTestMode.snapshot(snapshot, enabled: true)
@@ -343,19 +411,26 @@ final class IconPresentationViewModel: ObservableObject {
                 resolvedInputs(
                     snapshot: projected,
                     inputSource: inputSource,
+                    systemPower: systemPower,
                     isHighPowerMode: isHighPowerMode,
-                    hardwareRingLevels: levels,
-                    now: now
+                    settingsRuntimeOptions: settings.runtimeOptions,
+                    hardwareMetricColors: settings.hardwareMetricColors,
+                    hardwareDownloadCapMbps: settings.hardwareDownloadCapMbps,
+                    hardwareUploadCapMbps: settings.hardwareUploadCapMbps,
+                    resolveInputs: resolveInputs
                 ),
-                settings.configuration
-            )
+                settings.configuration,
+                settings.iconConfiguration,
+                settings.slotBindings
+            ).scene
         } else {
             menuBarTestScene = nil
         }
         return IconPresentationOutput(
             scene: scene,
             menuBarTestScene: menuBarTestScene,
-            menuBarSize: settings.menuBarSize
+            menuBarSize: settings.menuBarSize,
+            demand: mapping.demand
         )
     }
 
@@ -365,23 +440,46 @@ final class IconPresentationViewModel: ObservableObject {
     /// the closure only ever sees a status snapshot: a missing icon file has to
     /// degrade to the source's short label on the live icon exactly as it does
     /// in the settings previews.
-    private func resolvedInputs(
+    static func resolvedInputs(
         snapshot: StatusSnapshot,
         inputSource: InputSourceDescriptor?,
+        systemPower: SystemPowerSample?,
         isHighPowerMode: Bool,
-        hardwareRingLevels: [HardwareMonitorMetric: HardwareLoadLevel],
-        now: Date
+        settingsRuntimeOptions: IconPresentationRuntimeOptions?,
+        hardwareMetricColors: [HardwareMonitorMetric: IconRGBA],
+        hardwareDownloadCapMbps: Double,
+        hardwareUploadCapMbps: Double,
+        resolveInputs: @MainActor (StatusSnapshot) -> IconPresentationInputs
     ) -> IconPresentationInputs {
-        let inputs = resolveInputs(snapshot)
+        var inputs = resolveInputs(snapshot)
+        // Carry every field the resolver needs. Colours, caps and runtime options
+        // come from the published settings snapshot: reading them live here would
+        // read the pre-change value during `@Published`'s willSet emission and lag
+        // one edit behind.
+        inputs.sources.hardwareMetricColors = hardwareMetricColors
+        inputs.sources.hardwareSpeedCapsMbps = [
+            .downloadSpeed: hardwareDownloadCapMbps,
+            .uploadSpeed: hardwareUploadCapMbps
+        ]
         return IconPresentationInputs(
             snapshot: inputs.snapshot,
             audioIcon: inputs.audioIcon,
             inputSource: inputSource?.resolvedForDrawing(),
+            runtimeOptions: settingsRuntimeOptions ?? inputs.runtimeOptions,
+            systemPower: systemPower,
             isHighPowerMode: isHighPowerMode,
-            hardwareMetrics: latestHardwareMetrics,
-            hardwareRingLevels: hardwareRingLevels,
-            now: now,
-            airPodsBattery: latestAirPodsBattery
+            sources: inputs.sources,
+            bottomIndicatorSource: settingsRuntimeOptions?.bottomIndicatorSource
+                ?? inputs.bottomIndicatorSource,
+            // The metric source's metric and dot/arc style are runtime-only too;
+            // dropping them here made the live icon fall back to CPU usage + dots
+            // even after the settings page switched to arc.
+            bottomIndicatorMetric: settingsRuntimeOptions?.bottomIndicatorMetric
+                ?? inputs.bottomIndicatorMetric,
+            centerMetric: settingsRuntimeOptions?.connectionCenterMetric
+                ?? inputs.centerMetric,
+            bottomIndicatorStyle: settingsRuntimeOptions?.bottomIndicatorStyle
+                ?? inputs.bottomIndicatorStyle
         )
     }
 }

@@ -10,7 +10,7 @@ import XCTest
 final class HardwareMonitorBarLatencyTests: XCTestCase {
     private func makeHost(_ model: HardwareMonitorObservable,
                           localization: Localization) -> NSHostingView<AnyView> {
-        let host = NSHostingView(rootView: AnyView(HardwareMonitorCardView(model: model, metrics: HardwareMonitorMetric.allCases)
+        let host = NSHostingView(rootView: AnyView(HardwareMonitorCardView(model: model, metrics: HardwareMonitorMetric.defaultCardMetrics)
             .environmentObject(localization)
             .frame(width: 302)))
         host.frame = NSRect(x: 0, y: 0, width: 302, height: 120)
@@ -54,7 +54,7 @@ final class HardwareMonitorBarLatencyTests: XCTestCase {
     }
 
     func testReopenedCardShowsTemperatureFillOnFirstMeasuredFrame() throws {
-        let suite = "EaveStatusTests.BarLatency.\(UUID().uuidString)"
+        let suite = "StatusTrioCoreTests.BarLatency.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let localization = Localization(defaults: defaults, preferredLanguages: ["en"])
@@ -77,7 +77,7 @@ final class HardwareMonitorBarLatencyTests: XCTestCase {
     }
 
     func testClosedThenReopenedCardRecoversFillImmediately() throws {
-        let suite = "EaveStatusTests.BarLatency2.\(UUID().uuidString)"
+        let suite = "StatusTrioCoreTests.BarLatency2.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let localization = Localization(defaults: defaults, preferredLanguages: ["en"])

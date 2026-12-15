@@ -4,13 +4,13 @@ import XCTest
 final class MacOS13UICompatibilityTests: XCTestCase {
     func testCompatibleViewsDoNotUseTheMacOS14TwoParameterOnChangeOverload() throws {
         let files = [
-            "Sources/EaveStatus/UI/AudioInputControlsView.swift",
-            "Sources/EaveStatus/UI/BluetoothDeviceList.swift",
-            "Sources/EaveStatus/UI/BluetoothStatusView.swift",
-            "Sources/EaveStatus/UI/HardwareMonitorCardView.swift",
-            "Sources/EaveStatus/UI/IconGuideView.swift",
-            "Sources/EaveStatus/UI/Settings/StatusIconPreviewCard.swift",
-            "Sources/EaveStatus/UI/VolumeControlsView.swift"
+            "Sources/StatusTrioCore/UI/AudioInputControlsView.swift",
+            "Sources/StatusTrioCore/UI/BluetoothDeviceList.swift",
+            "Sources/StatusTrioCore/UI/BluetoothStatusView.swift",
+            "Sources/StatusTrioCore/UI/HardwareMonitorCardView.swift",
+            "Sources/StatusTrioCore/UI/IconGuideView.swift",
+            "Sources/StatusTrioCore/UI/Settings/StatusIconPreviewCard.swift",
+            "Sources/StatusTrioCore/UI/VolumeControlsView.swift"
         ]
         // Match the two-parameter closure in one line only. A multiline
         // regex here can run from an unrelated opening brace to the next
@@ -20,10 +20,7 @@ final class MacOS13UICompatibilityTests: XCTestCase {
         )
 
         for path in files {
-            let url = packageRoot.appendingPathComponent(path)
-            // Eave does not carry the icon guide or the settings preview card.
-            guard FileManager.default.fileExists(atPath: url.path) else { continue }
-            let source = try String(contentsOf: url, encoding: .utf8)
+            let source = try String(contentsOf: packageRoot.appendingPathComponent(path), encoding: .utf8)
             let range = NSRange(source.startIndex..<source.endIndex, in: source)
             XCTAssertNil(
                 pattern.firstMatch(in: source, range: range),
@@ -32,11 +29,36 @@ final class MacOS13UICompatibilityTests: XCTestCase {
         }
     }
 
+    func testStatusPanelUsesLayoutMetricsAsItsOnlyWindowSizingSource() throws {
+        let statusBarSource = try String(
+            contentsOf: packageRoot.appendingPathComponent("Sources/StatusTrioCore/UI/StatusBarController.swift"),
+            encoding: .utf8
+        )
+        let panelSource = try String(
+            contentsOf: packageRoot.appendingPathComponent("Sources/StatusTrioCore/UI/AnchoredStatusPanel.swift"),
+            encoding: .utf8
+        )
+        XCTAssertFalse(statusBarSource.contains("hostingController.sizingOptions = [.preferredContentSize]"))
+        XCTAssertFalse(statusBarSource.contains("window.setContentSize(hostingController.preferredContentSize)"))
+        XCTAssertTrue(panelSource.contains("size.height = layoutMetrics.contentHeight ?? size.height"))
+    }
 
+    func testOnboardingUsesVenturaSafeHostingSizing() throws {
+        let source = try String(
+            contentsOf: packageRoot.appendingPathComponent("Sources/StatusTrioCore/UI/OnboardingWindowController.swift"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(source.contains("hostingView.sizingOptions = []"))
+        XCTAssertTrue(source.contains("hostingView.autoresizingMask = [.width, .height]"))
+        XCTAssertTrue(source.contains("window.contentView = hostingView"))
+        XCTAssertFalse(source.contains(".sizingOptions = [.preferredContentSize]"))
+        XCTAssertFalse(source.contains("window.setContentSize(hostingController.preferredContentSize)"))
+        XCTAssertFalse(source.contains("hostingController.view.layoutSubtreeIfNeeded()"))
+    }
 
     func testBluetoothViewsRouteEveryVisibilityChangeThroughASnapshot() throws {
         let statusSource = try String(
-            contentsOf: packageRoot.appendingPathComponent("Sources/EaveStatus/UI/BluetoothStatusView.swift"),
+            contentsOf: packageRoot.appendingPathComponent("Sources/StatusTrioCore/UI/BluetoothStatusView.swift"),
             encoding: .utf8
         )
         XCTAssertTrue(statusSource.contains(".onChange(of: readAuthorizationSnapshot)"))
@@ -45,13 +67,31 @@ final class MacOS13UICompatibilityTests: XCTestCase {
         XCTAssertFalse(statusSource.contains(".onChange(of: showsAppleDevicesAndBattery) { _ in updateNearbyReadAuthorization() }"))
 
         let listSource = try String(
-            contentsOf: packageRoot.appendingPathComponent("Sources/EaveStatus/UI/BluetoothDeviceList.swift"),
+            contentsOf: packageRoot.appendingPathComponent("Sources/StatusTrioCore/UI/BluetoothDeviceList.swift"),
             encoding: .utf8
         )
         XCTAssertTrue(listSource.contains("BluetoothDeviceListVisibilitySnapshot"))
         XCTAssertTrue(listSource.contains(".onChange(of: visibilitySnapshot)"))
     }
 
+    func testPictureRowKeepsNativeActivationAndUsesMoveCommandForArrows() throws {
+        let source = try String(
+            contentsOf: packageRoot.appendingPathComponent("Sources/StatusTrioCore/UI/Settings/SettingsChrome.swift"),
+            encoding: .utf8
+        )
+
+        XCTAssertTrue(source.contains(".onMoveCommand"))
+        XCTAssertTrue(source.contains(".onKeyPress"))
+        XCTAssertEqual(
+            source.components(separatedBy: ".focusEffectDisabled()").count - 1,
+            1,
+            "focusEffectDisabled must appear only in the macOS 14+ compatibility modifier"
+        )
+        let availability = try XCTUnwrap(source.range(of: "if #available(macOS 14.0, *)"))
+        let focusEffect = try XCTUnwrap(source.range(of: ".focusEffectDisabled()"))
+        XCTAssertLessThan(availability.lowerBound, focusEffect.lowerBound)
+        XCTAssertTrue(source.contains("selectOption(option)"))
+    }
 
     /// The icon audit in `docs/ventura-icon-availability.md`, enforced.
     ///
@@ -134,6 +174,8 @@ final class MacOS13UICompatibilityTests: XCTestCase {
     private static let auditedPostVenturaSymbols: Set<String> = [
         "ring", // Plugin presentation ID, never an SF Symbol name.
         "fan", // Detail-page launch argument value, never an SF Symbol name.
+        "fan.fill", // Menu-bar symbol palette candidate; unsupported choices are hidden.
+        "gauge.with.dots.needle.50percent", // Menu-bar symbol palette candidate; unsupported choices are hidden.
         "airpods.gen4",
         "airpods.max",
         "airpods.pro",

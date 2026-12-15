@@ -39,9 +39,7 @@ final class BatteryPopoverPanelTests: XCTestCase {
         let store = makeStore(batteryDetails: details)
         XCTAssertFalse(store.hasOpenPopoverPanel)
 
-        // Eave: the collector also serves the summary row, so the page itself
-        // is what gets reported, through the store's own entry point.
-        store.activateBatteryDetails(state: BatteryPowerState(.placeholder))
+        details.activate(state: BatteryPowerState(.placeholder))
         XCTAssertTrue(store.hasOpenPopoverPanel)
 
         store.closeBatteryDetails()
@@ -58,19 +56,12 @@ final class BatteryPopoverPanelTests: XCTestCase {
         let details = BatteryDetailsController { _, _ in BatteryDetails(cycleCount: 43) }
         let store = makeStore(batteryDetails: details)
 
-        store.activateBatteryDetails(state: BatteryPowerState(.placeholder))
+        details.activate(state: BatteryPowerState(.placeholder))
         XCTAssertTrue(store.hasOpenPopoverPanel)
 
-        // The page goes away while the popover is still up: it stops counting
-        // as an open panel at once. Eave's summary row shares the collector, so
-        // that one keeps running until the popover itself closes.
-        store.setPopoverVisible(true)
-        store.closeBatteryDetails()
+        // The popover is already closing by the time the page disappears.
+        details.deactivate()
         XCTAssertFalse(store.hasOpenPopoverPanel)
-        XCTAssertTrue(details.isActive)
-
-        store.setPopoverVisible(false)
-        XCTAssertFalse(details.isActive)
         store.stop()
     }
 

@@ -3,7 +3,7 @@ import Testing
 
 struct TestUserDefaultsTests {
     @Test func removingATestSuiteDeletesItsPreferenceFile() throws {
-        let name = "EaveStatusTests.TestUserDefaults.\(UUID().uuidString)"
+        let name = "StatusTrioCoreTests.TestUserDefaults.\(UUID().uuidString)"
         let fileURL = TestUserDefaults.fileURL(forSuite: name)
         let defaults = try #require(UserDefaults(suiteName: name))
         defaults.set("value", forKey: "key")
@@ -20,7 +20,7 @@ struct TestUserDefaultsTests {
     /// previous `removePersistentDomain`-based teardown lost the race and the
     /// file came back as an empty 42-byte plist, once per suite per run.
     @Test func removingATestSuiteKeepsThePreferenceFileDeleted() async throws {
-        let name = "EaveStatusTests.TestUserDefaults.\(UUID().uuidString)"
+        let name = "StatusTrioCoreTests.TestUserDefaults.\(UUID().uuidString)"
         let fileURL = TestUserDefaults.fileURL(forSuite: name)
         let defaults = try #require(UserDefaults(suiteName: name))
         defaults.set("value", forKey: "key")

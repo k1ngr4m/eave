@@ -10,10 +10,32 @@ public enum PowerHelperConstants {
     /// The LaunchDaemon property list's file name, relative to
     /// `Contents/Library/LaunchDaemons/`.
     public static let launchDaemonPlistName = "com.eave.app.PowerHelper.plist"
+    /// The app bundle identifier and signing team the daemon authorizes.
+    ///
+    /// Defined once here rather than in the requirement string and again in the
+    /// daemon's authorization code: the requirement the daemon enforces and the
+    /// identity the app checks itself against must never drift apart.
+    public static let clientBundleIdentifier = "com.eave.app"
+    public static let clientTeamIdentifier = "WA7U45K5KU"
+
     /// The daemon's signing requirement, used by the daemon to authorize a
     /// connecting client and by the app to describe the helper it expects.
     public static let clientRequirement =
-        "anchor apple generic and (identifier \"com.eave.app\" or identifier \"com.eave.app.dev\") and certificate leaf[subject.OU] = \"WA7U45K5KU\""
+        "anchor apple generic and (identifier \"com.eave.app\" or identifier \"com.eave.app.dev\") "
+        + "and certificate leaf[subject.OU] = \"WA7U45K5KU\""
+
+    /// Builds the same requirement for an injected identity.
+    ///
+    /// `build-app.sh`/`build-worktree.sh` can change the bundle identifier, so
+    /// the pieces are named values a caller can compare against instead of
+    /// parsing them back out of the requirement string.
+    public static func clientRequirementString(
+        bundleIdentifier: String = clientBundleIdentifier,
+        teamIdentifier: String = clientTeamIdentifier
+    ) -> String {
+        "anchor apple generic and identifier \"\(bundleIdentifier)\" "
+            + "and certificate leaf[subject.OU] = \"\(teamIdentifier)\""
+    }
 }
 
 /// The version of the XPC surface the daemon implements.
@@ -30,9 +52,12 @@ public enum PowerHelperProtocolVersion {
     public static let highPowerMode = 2
     /// readDisableSleep / setDisableSleep (issue #295).
     public static let disableSleep = 3
+    /// The typed legacy charge-limit surface (probe, set/reconcile/verify,
+    /// charge-to-full, sleep preparation and client-loss restore).
+    public static let legacyChargeLimit = 4
 
     /// What the daemon in this build implements.
-    public static let current = disableSleep
+    public static let current = legacyChargeLimit
 }
 
 /// Cross-process timing contract for helper commands (#383).

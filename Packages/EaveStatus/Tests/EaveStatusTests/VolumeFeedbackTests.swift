@@ -22,7 +22,7 @@ struct VolumeFeedbackTests {
     private func isolatedDefaults(
         _ testName: String
     ) throws -> (defaults: UserDefaults, name: String) {
-        let name = "EaveStatusTests.VolumeFeedback.\(UUID().uuidString)"
+        let name = "StatusTrioCoreTests.VolumeFeedback.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: name))
         return (defaults, name)
     }

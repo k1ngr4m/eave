@@ -33,7 +33,7 @@ final class WiFiNetworkListContrastTests: XCTestCase {
     }
 
     private func render(background: Double) throws -> NSBitmapImageRep {
-        let suite = "EaveStatusTests.WiFiContrast.\(UUID().uuidString)"
+        let suite = "StatusTrioCoreTests.WiFiContrast.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removeTestSuite(named: suite) }
         let localization = Localization(defaults: defaults, preferredLanguages: ["en"])

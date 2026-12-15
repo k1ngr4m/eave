@@ -38,17 +38,22 @@ final class AppVolumeTap {
     let processObjectIDs: [AudioObjectID]
     let outputDeviceUID: String
 
-    /// Linear gain, 0...1. Read on the realtime thread, written from the main
-    /// thread; a 32-bit aligned store cannot tear on arm64, so the realtime
-    /// side always observes either the old or the new value, never a mix.
+    /// Linear gain, 0...4 (where 1.0 = 100%, 4.0 = +12 dB at 200% slider).
+    /// Read on the realtime thread, written from the main thread.
     nonisolated(unsafe) var gain: Float = 1.0
 
     /// Gain actually applied to the last sample of the previous buffer.
-    ///
-    /// Each buffer ramps from this to `gain` instead of jumping, because
-    /// stepping the gain between buffers puts a discontinuity in the waveform
-    /// -- audible as a click while dragging the slider.
     nonisolated(unsafe) private var appliedGain: Float = 1.0
+
+    /// Peak limiter keeping boosted (>100%) audio inside full scale without clipping.
+    /// Pre-allocated before the realtime callback starts; idle fast-path skips
+    /// per-frame envelope work when the gain is at or below unity.
+    private let lookaheadLimiter = BoostLookaheadBufferListLimiter(channelCapacity: 16)
+    nonisolated(unsafe) private var fallbackLimiter = BoostBufferListLimiter()
+    nonisolated(unsafe) private var limiterRelease: Float = BoostLimiter.release(sampleRate: 48_000)
+
+    /// Set by the realtime callback once a non-silent buffer is observed.
+    nonisolated(unsafe) var hasHeardAudio: Bool = false
 
     private var tapID: AudioObjectID = kAudioObjectUnknown
     private var aggregateDeviceID: AudioObjectID = kAudioObjectUnknown
@@ -135,12 +140,28 @@ final class AppVolumeTap {
     }
 
     private func start(_ ioProcID: AudioDeviceIOProcID) throws {
+        limiterRelease = BoostLimiter.release(sampleRate: Self.nominalSampleRate(aggregateDeviceID))
         let status = AudioDeviceStart(aggregateDeviceID, ioProcID)
         guard status == noErr else {
             invalidate()
             throw AppVolumeTapError.deviceStartFailed(status)
         }
         isRunning = true
+    }
+
+    private static func nominalSampleRate(_ deviceID: AudioObjectID) -> Double {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyNominalSampleRate,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var rate: Float64 = 48_000
+        var size = UInt32(MemoryLayout<Float64>.size)
+        guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &rate) == noErr,
+              rate.isFinite, rate >= 8_000 else {
+            return 48_000
+        }
+        return rate
     }
 
     private static var isAliveAddress: AudioObjectPropertyAddress {
@@ -225,9 +246,12 @@ final class AppVolumeTap {
         let inputBuffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: inputData))
         let outputBuffers = UnsafeMutableAudioBufferListPointer(outputData)
 
-        let target = gain
+        let rawTarget = gain
+        let target: Float = rawTarget.isFinite ? min(max(rawTarget, 0), 4.0) : 1.0
         let start = appliedGain
         appliedGain = target
+
+        var frameCount = 0
 
         for index in 0..<outputBuffers.count {
             guard index < inputBuffers.count,
@@ -240,8 +264,22 @@ final class AppVolumeTap {
             ) / MemoryLayout<Float>.size
             guard sampleCount > 0 else { continue }
 
+            let channels = max(1, Int(outputBuffers[index].mNumberChannels))
+            let bufferFrames = sampleCount / channels
+            if bufferFrames > 0 {
+                frameCount = frameCount == 0 ? bufferFrames : min(frameCount, bufferFrames)
+            }
+
             let output = outputBytes.assumingMemoryBound(to: Float.self)
             let input = inputBytes.assumingMemoryBound(to: Float.self)
+
+            if !hasHeardAudio {
+                var peak: Float = 0
+                vDSP_maxmgv(input, 1, &peak, vDSP_Length(sampleCount))
+                if peak > 1e-5 {
+                    hasHeardAudio = true
+                }
+            }
 
             if start == 1.0 && target == 1.0 {
                 if inputBytes != outputBytes {
@@ -257,6 +295,14 @@ final class AppVolumeTap {
                 var value = start
                 var step = (target - start) / Float(sampleCount)
                 vDSP_vrampmul(input, 1, &value, &step, output, 1, vDSP_Length(sampleCount))
+            }
+        }
+
+        // Only engage the lookahead peak limiter while boosting above unity or
+        // while its envelope is still recovering from an earlier peak.
+        if frameCount > 0 && (start > 1.0 || target > 1.0 || !lookaheadLimiter.isIdle) {
+            if !lookaheadLimiter.process(outputBuffers, frames: frameCount, release: limiterRelease) {
+                fallbackLimiter.process(outputBuffers, frames: frameCount, release: limiterRelease)
             }
         }
     }

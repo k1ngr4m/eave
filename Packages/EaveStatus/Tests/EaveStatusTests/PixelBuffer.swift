@@ -1,4 +1,3 @@
-// Adapted from Status Trio tests for Eave (2026-10-12), Apache-2.0.
 import CoreGraphics
 import Foundation
 import XCTest

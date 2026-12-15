@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import AppKit
 import ApplicationServices
+import Carbon.HIToolbox
 import SwiftUI
 
 private final class ClipboardPanel: NSPanel {
@@ -281,9 +282,10 @@ final class ClipboardPanelController: NSObject, ObservableObject, NSWindowDelega
                     if copyOnly {
                         return
                     }
+                    let pasteKey = Self.pasteVirtualKeyCode()
                     guard let source = CGEventSource(stateID: .privateState),
-                          let down = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: true),
-                          let up = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false) else { break }
+                          let down = CGEvent(keyboardEventSource: source, virtualKey: pasteKey, keyDown: true),
+                          let up = CGEvent(keyboardEventSource: source, virtualKey: pasteKey, keyDown: false) else { break }
                     down.flags = .maskCommand
                     up.flags = .maskCommand
                     // Follow the normal keyboard route after activation/focus is verified.
@@ -295,6 +297,46 @@ final class ClipboardPanelController: NSObject, ObservableObject, NSWindowDelega
             // Never send keys to a different app if activation failed.
             ClipboardHistoryStore.shared.message = String(localized: "Copied, but the original input could not regain focus. Click the input and press ⌘V to paste.")
         }
+    }
+
+    private static func pasteVirtualKeyCode() -> CGKeyCode {
+        let fallback = CGKeyCode(kVK_ANSI_V)
+        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue()
+                ?? TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let rawLayout = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else {
+            return fallback
+        }
+        let layoutData = unsafeBitCast(rawLayout, to: CFData.self)
+        guard let ptr = CFDataGetBytePtr(layoutData) else { return fallback }
+        let layout = ptr.withMemoryRebound(to: UCKeyboardLayout.self, capacity: 1) { $0 }
+        let keyboardType = UInt32(LMGetKbdType())
+        let commandMask = UInt32(cmdKey >> 8) & 0xFF
+
+        func translatesToV(_ keyCode: UInt16) -> Bool {
+            var deadKeyState: UInt32 = 0
+            var chars = [UniChar](repeating: 0, count: 4)
+            var length = 0
+            let status = UCKeyTranslate(
+                layout,
+                keyCode,
+                UInt16(kUCKeyActionDown),
+                commandMask,
+                keyboardType,
+                OptionBits(kUCKeyTranslateNoDeadKeysMask),
+                &deadKeyState,
+                chars.count,
+                &length,
+                &chars
+            )
+            guard status == noErr, length == 1 else { return false }
+            return String(utf16CodeUnits: chars, count: length).uppercased() == "V"
+        }
+
+        if translatesToV(UInt16(kVK_ANSI_V)) { return fallback }
+        for code in UInt16(0)...UInt16(127) where translatesToV(code) {
+            return CGKeyCode(code)
+        }
+        return fallback
     }
 
     private static func element(_ attribute: String, of element: AXUIElement) -> AXUIElement? {

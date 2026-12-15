@@ -491,6 +491,40 @@ final class LyricsTimingAdjustmentTests: XCTestCase {
             XCTAssertEqual(manager.elapsedTime, 10)
         }
     }
+
+    func testTimingOffsetParsingClampingAndFormatting() {
+        XCTAssertEqual(LyricsTimingOffset.range, -60...60)
+
+        XCTAssertEqual(LyricsTimingOffset.parse("25"), 25.0)
+        XCTAssertEqual(LyricsTimingOffset.parse("+12.5"), 12.5)
+        XCTAssertEqual(LyricsTimingOffset.parse("-45.3"), -45.3)
+        XCTAssertEqual(LyricsTimingOffset.parse("−15.2s"), -15.2)
+        XCTAssertEqual(LyricsTimingOffset.parse("－10。5秒"), -10.5)
+        XCTAssertEqual(LyricsTimingOffset.parse("＋ 8.4"), 8.4)
+        XCTAssertEqual(LyricsTimingOffset.parse("12.36"), 12.4)
+        XCTAssertEqual(LyricsTimingOffset.parse("-0"), 0.0)
+        XCTAssertEqual(LyricsTimingOffset.parse("120"), 60.0)
+        XCTAssertEqual(LyricsTimingOffset.parse("-95.5"), -60.0)
+
+        XCTAssertNil(LyricsTimingOffset.parse(""))
+        XCTAssertNil(LyricsTimingOffset.parse("   "))
+        XCTAssertNil(LyricsTimingOffset.parse("-"))
+        XCTAssertNil(LyricsTimingOffset.parse("abc"))
+        XCTAssertNil(LyricsTimingOffset.parse("0x10"))
+        XCTAssertNil(LyricsTimingOffset.parse("1e2"))
+        XCTAssertNil(LyricsTimingOffset.parse("inf"))
+
+        XCTAssertEqual(LyricsTimingOffset.clamp(0.1 + 0.2), 0.3)
+        XCTAssertEqual(LyricsTimingOffset.clamp(-0.0), 0.0)
+        XCTAssertEqual(LyricsTimingOffset.clamp(75), 60.0)
+        XCTAssertEqual(LyricsTimingOffset.clamp(-75), -60.0)
+
+        XCTAssertEqual(LyricsTimingOffset.format(0), "+0.0")
+        XCTAssertEqual(LyricsTimingOffset.format(-0.0), "+0.0")
+        XCTAssertEqual(LyricsTimingOffset.format(60), "+60.0")
+        XCTAssertEqual(LyricsTimingOffset.format(-60), "-60.0")
+        XCTAssertEqual(LyricsTimingOffset.format(10.25), "+10.3")
+    }
 }
 
 @MainActor

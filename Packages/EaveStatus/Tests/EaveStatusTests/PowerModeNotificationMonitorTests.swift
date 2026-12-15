@@ -7,7 +7,7 @@ final class PowerModeNotificationMonitorTests: XCTestCase {
     func testDeliversTheNotifyKeyAndStopsAfterStop() async throws {
         // A private key: the test must never post a real system power-mode
         // notification, which would notify unrelated observers on this Mac.
-        let name = "com.lingsmbp.EaveTests.\(UUID().uuidString)"
+        let name = "com.lingsmbp.StatusTrioTests.\(UUID().uuidString)"
         let monitor = PowerModeNotificationMonitor(names: [name])
         let received = expectation(description: "notify key delivered")
         var deliveries = 0
@@ -30,7 +30,7 @@ final class PowerModeNotificationMonitorTests: XCTestCase {
 @MainActor
 final class PowerModeNotificationMonitorThreadingTests: XCTestCase {
     func testStopFromABackgroundThreadReleasesTheToken() async {
-        let name = "com.lingsmbp.EaveTests.\(UUID().uuidString)"
+        let name = "com.lingsmbp.StatusTrioTests.\(UUID().uuidString)"
         let monitor = PowerModeNotificationMonitor(names: [name])
         let deliveries = NotificationDeliveryCounter()
         let first = expectation(description: "first delivery")
@@ -50,6 +50,29 @@ final class PowerModeNotificationMonitorThreadingTests: XCTestCase {
         notify_post(name)
         try? await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(deliveries.value, 1, "a token released off the main thread must not deliver")
+    }
+}
+
+@MainActor
+final class PowerManagementNotificationMonitorTests: XCTestCase {
+    func testDeliversPowerPreferencesAndStopsAfterStop() async throws {
+        let name = "com.lingsmbp.StatusTrioTests.\(UUID().uuidString)"
+        let monitor = PowerManagementNotificationMonitor(names: [name])
+        let received = expectation(description: "power preference delivered")
+        var deliveries = 0
+        monitor.start {
+            deliveries += 1
+            if deliveries == 1 { received.fulfill() }
+        }
+
+        notify_post(name)
+        await fulfillment(of: [received], timeout: 2)
+
+        monitor.stop()
+        let deliveredBeforeStop = deliveries
+        notify_post(name)
+        try? await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(deliveries, deliveredBeforeStop)
     }
 }
 

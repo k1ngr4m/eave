@@ -3,15 +3,27 @@ import XCTest
 @testable import EaveStatus
 
 final class BluetoothUsageDescriptionTests: XCTestCase {
+    func testAppDeclaresTheBluetoothPurpose() throws {
+        let values = try propertyList(at: root.appendingPathComponent("Support/Info.plist"))
+        let purpose = try XCTUnwrap(values["NSBluetoothAlwaysUsageDescription"] as? String)
+
+        XCTAssertTrue(purpose.contains("connection status"))
+        XCTAssertTrue(purpose.contains("already trusted"))
+        XCTAssertTrue(purpose.contains("battery/model metadata"))
+        XCTAssertTrue(purpose.contains("explicitly authorized by BLE UUID"))
+        XCTAssertTrue(purpose.contains("noise-control mode"))
+        XCTAssertFalse(purpose.contains("Battery Service"))
+    }
+
     func testEveryLanguageLocalizesTheBluetoothPurpose() throws {
         let english = try bluetoothPurpose(
-            at: root.appendingPathComponent("Sources/EaveStatus/Resources/en.lproj/InfoPlist.strings")
+            at: root.appendingPathComponent("Sources/StatusTrioCore/Resources/en.lproj/InfoPlist.strings")
         )
 
         for language in AppLanguage.allCases {
             let purpose = try bluetoothPurpose(
                 at: root.appendingPathComponent(
-                    "Sources/EaveStatus/Resources/\(language.rawValue).lproj/InfoPlist.strings"
+                    "Sources/StatusTrioCore/Resources/\(language.rawValue).lproj/InfoPlist.strings"
                 )
             )
             XCTAssertFalse(purpose.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

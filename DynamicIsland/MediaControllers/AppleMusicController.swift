@@ -132,6 +132,7 @@ class AppleMusicController: MediaControllerProtocol {
     private static let minimumArtworkSize = 16
 
     private var notificationTask: Task<Void, Never>?
+    private var followUpRefreshTask: Task<Void, Never>?
     private var playbackInfoRequestGeneration = 0
     private var artworkFetchTask: Task<Void, Never>?
     private var artworkRequestID: UUID?
@@ -172,11 +173,30 @@ class AppleMusicController: MediaControllerProtocol {
             
             for await _ in notifications {
                 await self?.updatePlaybackInfo()
+                self?.scheduleFollowUpRefresh()
+            }
+        }
+    }
+
+    /// Reads the player again shortly after a change notification.
+    ///
+    /// Music posts `playerInfo` as a track changes, and a script that runs at
+    /// that moment can still be answered with the outgoing track. Each new
+    /// notification replaces the pending follow-up.
+    private func scheduleFollowUpRefresh() {
+        followUpRefreshTask?.cancel()
+        followUpRefreshTask = Task { [weak self] in
+            for delay in [250, 800] {
+                try? await Task.sleep(for: .milliseconds(delay))
+                guard !Task.isCancelled else { return }
+                guard let self, self.isActive() else { return }
+                await self.updatePlaybackInfo()
             }
         }
     }
     
     deinit {
+        followUpRefreshTask?.cancel()
         notificationTask?.cancel()
         artworkFetchTask?.cancel()
     }
@@ -196,10 +216,12 @@ class AppleMusicController: MediaControllerProtocol {
     
     func nextTrack() async {
         await executeAndRefresh("next track")
+        scheduleFollowUpRefresh()
     }
     
     func previousTrack() async {
         await executeAndRefresh("previous track")
+        scheduleFollowUpRefresh()
     }
     
     func seek(to time: Double) async {
@@ -259,6 +281,18 @@ class AppleMusicController: MediaControllerProtocol {
         updatedState.repeatMode = info.repeatMode
         updatedState.artwork = info.artwork
         updatedState.lastUpdated = Date()
+
+        // A refresh of the track already showing keeps the catalog artwork it
+        // already has, or lets the lookup in flight finish, instead of clearing
+        // the poster and asking the catalog all over again.
+        let isSameTrack = playbackState.title == info.title
+            && playbackState.artist == info.artist
+            && playbackState.album == info.album
+        if info.artwork == nil, isSameTrack, playbackState.artwork != nil || artworkFetchTask != nil {
+            updatedState.artwork = playbackState.artwork
+            playbackState = updatedState
+            return
+        }
 
         artworkFetchTask?.cancel()
         artworkFetchTask = nil

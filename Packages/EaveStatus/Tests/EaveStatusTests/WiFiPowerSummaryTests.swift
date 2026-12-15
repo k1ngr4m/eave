@@ -456,7 +456,7 @@ final class WiFiPowerSummaryTests: XCTestCase {
     }
 
     private func makeDefaultsSuite() -> (defaults: UserDefaults, name: String) {
-        let name = "EaveStatusTests.WiFiPower.\(UUID().uuidString)"
+        let name = "StatusTrioCoreTests.WiFiPower.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!
         return (defaults, name)
     }

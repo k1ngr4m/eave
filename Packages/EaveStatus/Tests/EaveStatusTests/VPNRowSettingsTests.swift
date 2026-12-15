@@ -93,7 +93,7 @@ final class VPNRowSettingsTests: XCTestCase {
     }
 
     private func makeSuite() -> (defaults: UserDefaults, name: String) {
-        let name = "EaveStatusTests.VPNRowSettings.\(UUID().uuidString)"
+        let name = "StatusTrioCoreTests.VPNRowSettings.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: name) else {
             fatalError("could not create isolated user defaults suite")
         }
