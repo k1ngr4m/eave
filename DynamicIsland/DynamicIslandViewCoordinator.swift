@@ -62,7 +62,7 @@ class DynamicIslandViewCoordinator: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private var hoverOpenSuppressedUntil: Date = .distantPast
     
-    private static let tabOrder: [NotchViews] = [.home, .media, .calendar, .shelf, .timer, .stats, .stocks, .llmUsage, .notes, .terminal, .developerTools]
+    private static let tabOrder: [NotchViews] = [.home, .media, .calendar, .weather, .shelf, .timer, .stats, .stocks, .llmUsage, .notes, .terminal, .developerTools]
     
     /// Direction of the most recent tab switch (true = forward/right, false = backward/left)
     @Published var tabSwitchForward: Bool = true
@@ -164,6 +164,7 @@ class DynamicIslandViewCoordinator: ObservableObject {
         let tabChanges: [AnyPublisher<Void, Never>] = [
             Defaults.publisher(.showStandardMediaControls).map { _ in () }.eraseToAnyPublisher(),
             Defaults.publisher(.showCalendar).map { _ in () }.eraseToAnyPublisher(),
+            Defaults.publisher(.enableWeatherFeature).map { _ in () }.eraseToAnyPublisher(),
             Defaults.publisher(.showMirror).map { _ in () }.eraseToAnyPublisher(),
             Defaults.publisher(.dynamicShelf).map { _ in () }.eraseToAnyPublisher(),
             Defaults.publisher(.enableTimerFeature).map { _ in () }.eraseToAnyPublisher(),

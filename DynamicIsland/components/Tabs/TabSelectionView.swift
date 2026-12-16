@@ -50,6 +50,10 @@ struct TabModel: Identifiable {
 
         if Defaults[.enableMinimalisticUI] { return tabsArray }
 
+        if Defaults[.enableWeatherFeature] {
+            tabsArray.append(TabModel(label: "天气", icon: "cloud.sun.fill", view: .weather))
+        }
+
         if Defaults[.dynamicShelf] {
             tabsArray.append(TabModel(label: "Shelf", icon: "tray.fill", view: .shelf))
         }

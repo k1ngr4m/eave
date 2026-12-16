@@ -48,6 +48,7 @@ private enum SettingsTab: String, CaseIterable, Identifiable {
     case devices
     case timer
     case calendar
+    case weather
     case hudAndOSD
     case stats
     case llmAgents
@@ -69,7 +70,7 @@ private enum SettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .general, .features, .appearance, .interaction, .liveActivities, .menuBar, .lockScreen: return .core
         case .clipboard, .screenText, .shelf, .notes: return .efficiency
-        case .media, .timer, .calendar, .keepAwake: return .daily
+        case .media, .timer, .calendar, .weather, .keepAwake: return .daily
         case .devices, .hudAndOSD, .stats: return .system
         case .llmAgents, .terminal, .developerTools: return .development
         case .stocks, .desktopPing: return .other
@@ -91,6 +92,7 @@ private enum SettingsTab: String, CaseIterable, Identifiable {
         case .devices: return String(localized: "Devices")
         case .timer: return String(localized: "Timer")
         case .calendar: return String(localized: "Calendar")
+        case .weather: return "天气"
         case .hudAndOSD: return String(localized: "HUD & OSD")
         case .clipboard: return String(localized: "Clipboard")
         case .screenText: return String(localized: "Copy text from screen")
@@ -121,6 +123,7 @@ private enum SettingsTab: String, CaseIterable, Identifiable {
         case .devices: return "headphones"
         case .timer: return "timer"
         case .calendar: return "calendar"
+        case .weather: return "cloud.sun.fill"
         case .hudAndOSD: return "dial.medium.fill"
         case .clipboard: return "doc.on.clipboard"
         case .screenText: return "text.viewfinder"
@@ -151,6 +154,7 @@ private enum SettingsTab: String, CaseIterable, Identifiable {
         case .devices: return Color(red: 0.1, green: 0.11, blue: 0.12)
         case .timer: return .red
         case .calendar: return .cyan
+        case .weather: return .cyan
         case .hudAndOSD: return .indigo
         case .clipboard: return .blue
         case .screenText: return .blue
@@ -413,6 +417,9 @@ private enum SettingsSearchIndex {
 
         // Stocks
         SettingsSearchEntry(tab: .stocks, title: "Enable A-share stocks", keywords: ["stocks", "quotes", "watchlist", "股票", "行情", "自选"], highlightID: nil),
+
+        // Weather
+        SettingsSearchEntry(tab: .weather, title: "启用和风天气标签页", keywords: ["weather", "qweather", "forecast", "aqi", "天气", "和风", "预报", "空气质量"], highlightID: nil),
 
         // Stats
         SettingsSearchEntry(tab: .stats, title: "Show sensor widget when collapsed", keywords: ["sensor", "temperature", "传感器", "收起"], highlightID: SettingsTab.stats.highlightID(for: "Show sensor widget when collapsed")),
@@ -705,6 +712,18 @@ struct SettingsView: View {
         .frame(minWidth: 700, maxWidth: .infinity)
         .onChange(of: registry.enabledIDs) { _, _ in reconcileSelection() }
         .onChange(of: enableMinimalisticUI) { _, _ in reconcileSelection() }
+        .onReceive(NotificationCenter.default.publisher(for: .openSettingsTab)) { notification in
+            guard let raw = notification.object as? String,
+                  let target = SettingsTab(rawValue: raw)
+            else { return }
+            searchText = ""
+            expandedGroups.insert(target.group)
+            if registry.requiresGallery(target, minimal: enableMinimalisticUI) {
+                openGallery(target)
+            } else {
+                selectedTab = target
+            }
+        }
         .background {
             Group {
                 if #available(macOS 26.0, *) {
@@ -1252,6 +1271,7 @@ private extension SettingsModuleRegistry {
             feature(.terminal, key: .enableTerminalFeature, summary: String(localized: "Use a terminal inside the island."), supportsMinimalMode: false) { TerminalSettings() },
             feature(.developerTools, key: .enableDeveloperTools, summary: String(localized: "Format and validate JSON with developer tools."), supportsMinimalMode: false) { DeveloperToolsSettings() },
             feature(.stocks, key: .enableStocksFeature, summary: String(localized: "Follow stock quotes and a personal watchlist."), supportsMinimalMode: false) { Form { StocksSettingsSection() } },
+            feature(.weather, key: .enableWeatherFeature, summary: "接入和风天气查看实况、逐时、7 日预报、分钟降水、预警与空气质量。", supportsMinimalMode: false) { Form { WeatherSettingsSection() } },
             SettingsModule(.desktopPing, kind: .toggleable, summary: String(localized: "Send visual pings and emotes on the desktop."),
                 enabled: Binding(get: { DesktopPingManager.shared.configuration.enabled }, set: { DesktopPingManager.shared.configuration.enabled = $0 }),
                 changes: DesktopPingManager.shared.$configuration.map { _ in () }.eraseToAnyPublisher()) { DesktopPingSettings() },

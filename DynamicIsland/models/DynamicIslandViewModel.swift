@@ -462,6 +462,11 @@ class DynamicIslandViewModel: NSObject, ObservableObject {
             return adjustedSize
         }
 
+        if coordinator.currentView == .weather {
+            adjustedSize.height = weatherOpenNotchHeight(headerHeight: effectiveClosedNotchHeight, screenName: screen)
+            return adjustedSize
+        }
+
         if coordinator.currentView == .developerTools {
             return developerToolsSize(screenName: screen)
         }

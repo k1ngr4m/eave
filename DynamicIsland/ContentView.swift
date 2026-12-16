@@ -218,6 +218,10 @@ struct ContentView: View {
             return CGSize(width: baseSize.width, height: stocksOpenNotchHeight(headerHeight: vm.effectiveClosedNotchHeight))
         }
 
+        if coordinator.currentView == .weather {
+            return CGSize(width: baseSize.width, height: weatherOpenNotchHeight(headerHeight: vm.effectiveClosedNotchHeight, screenName: vm.screen))
+        }
+
         if coordinator.currentView == .timer {
             return CGSize(width: baseSize.width, height: 250) // Extra height for timer presets
         }
@@ -1355,6 +1359,8 @@ struct ContentView: View {
                               case .calendar:
                                   StandaloneCalendarView(selectedDate: $coordinator.calendarDate)
                                       .padding(8)
+                              case .weather:
+                                  NotchWeatherView()
                               case .shelf:
                                   NotchShelfView()
                               case .timer:

@@ -38,6 +38,12 @@ func stocksOpenNotchHeight(headerHeight: CGFloat) -> CGFloat {
                           headerHeight: headerHeight)
 }
 
+func weatherOpenNotchHeight(headerHeight: CGFloat, screenName: String?) -> CGFloat {
+    let screen = NSScreen.screens.first { $0.localizedName == screenName } ?? NSScreen.main
+    let maxVisible = (screen?.visibleFrame.height ?? 800) - 40
+    return min(headerHeight + 292, max(260, maxVisible))
+}
+
 /// Layout budgets for the media page's side lyrics panel.
 enum SideLyricsLayout {
     /// Room the standard player needs for its album art and five-button control row

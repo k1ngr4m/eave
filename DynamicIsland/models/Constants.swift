@@ -1080,6 +1080,16 @@ extension Defaults.Keys {
     // MARK: Stats Feature
     static let enableStatsFeature = Key<Bool>("enableStatsFeature", default: false)
     static let enableStocksFeature = Key<Bool>("enableStocksFeature", default: false)
+
+    // MARK: Weather Forecast (QWeather)
+    static let enableWeatherFeature = Key<Bool>("enableWeatherFeature", default: true)
+    static let qweatherAPIHost = Key<String>("qweatherAPIHost", default: "")
+    static let weatherSavedLocations = Key<[QWeatherSavedLocation]>("weatherSavedLocations", default: [.beijing])
+    static let weatherSelectedLocationID = Key<String>("weatherSelectedLocationID", default: QWeatherSavedLocation.beijing.id)
+    static let weatherUseCurrentLocation = Key<Bool>("weatherUseCurrentLocation", default: false)
+    static let weatherTemperatureUnit = Key<WeatherTemperatureUnit>("weatherTemperatureUnit", default: .celsius)
+    static let weatherRefreshInterval = Key<TimeInterval>("weatherRefreshInterval", default: 900)
+    static let weatherShowInHomeGlance = Key<Bool>("weatherShowInHomeGlance", default: true)
     static let stockShowWhenClosed = Key<Bool>("stockShowWhenClosed", default: true)
     static let stockPinnedCode = Key<String>("stockPinnedCode", default: "")
     static let stockWatchlist = Key<[String]>("stockWatchlist", default: [])

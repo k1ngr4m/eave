@@ -23,6 +23,14 @@
 import AppKit
 import SwiftUI
 
+enum SettingsNavigationTarget: String {
+    case weather
+}
+
+extension Notification.Name {
+    static let openSettingsTab = Notification.Name("com.eave.openSettingsTab")
+}
+
 class SettingsWindowController: NSWindowController {
     static let shared = SettingsWindowController()
     
@@ -81,10 +89,14 @@ class SettingsWindowController: NSWindowController {
         ScreenCaptureVisibilityManager.shared.register(window, scope: .panelsOnly)
     }
     
-    func showWindow() {
+    func showWindow(tab: SettingsNavigationTarget? = nil) {
         DockActivationPolicy.shared.setWindowVisible(true, id: "settings")
         // Ensure window exists
         _ = window
+
+        if let tab {
+            NotificationCenter.default.post(name: .openSettingsTab, object: tab.rawValue)
+        }
 
         // Reassert regular window semantics in case any prior state mutated this window.
         window?.level = .normal

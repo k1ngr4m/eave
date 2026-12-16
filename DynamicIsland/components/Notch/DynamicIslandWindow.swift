@@ -80,7 +80,7 @@ class DynamicIslandWindow: NSPanel {
 /// the shelf's Delete and ⌘A, and the timer's rename field.
 func notchTabTakesKeyboardInput(_ view: NotchViews) -> Bool {
     switch view {
-    case .terminal, .notes, .shelf, .timer, .developerTools:
+    case .terminal, .notes, .shelf, .timer, .developerTools, .weather:
         return true
     case .home, .media, .calendar, .stats, .llmUsage, .stocks:
         return false

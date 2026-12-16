@@ -28,6 +28,7 @@ struct AppearanceSettingsPreview: View {
     @Default(.settingsIconInNotch) private var settingsIcon
     @Default(.useModernCloseAnimation) private var modernClose
     @Default(.showCalendar) private var calendar
+    @Default(.enableWeatherFeature) private var weather
     @Default(.dynamicShelf) private var shelf
     @Default(.enableTimerFeature) private var timer
     @Default(.timerDisplayMode) private var timerMode

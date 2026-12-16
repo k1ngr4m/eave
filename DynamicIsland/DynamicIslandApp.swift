@@ -566,6 +566,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             baseSize.height = codexDetailNotchHeight(headerHeight: vm.effectiveClosedNotchHeight, screenName: vm.screen)
         } else if coordinator.currentView == .stocks {
             baseSize.height = stocksOpenNotchHeight(headerHeight: vm.effectiveClosedNotchHeight)
+        } else if coordinator.currentView == .weather {
+            baseSize.height = weatherOpenNotchHeight(headerHeight: vm.effectiveClosedNotchHeight, screenName: vm.screen)
         } else if coordinator.currentView == .timer {
             baseSize.height = 250 // Extra space for timer presets
         } else if coordinator.currentView == .notes {

@@ -149,12 +149,17 @@ struct HomeClockView: View {
 /// Shared with the settings appearance preview so both show identical content.
 struct HomeGlanceColumn: View {
     @ObservedObject private var calendarManager = CalendarManager.shared
-    @Default(.enableLockScreenWeatherWidget) private var showsWeather
+    @ObservedObject private var weatherManager = WeatherForecastManager.shared
+    @Default(.enableLockScreenWeatherWidget) private var showsLockScreenWeather
+    @Default(.enableWeatherFeature) private var enableWeatherFeature
+    @Default(.weatherShowInHomeGlance) private var showQWeatherInGlance
 
     var body: some View {
         TimelineView(.periodic(from: Calendar.current.startOfDay(for: .now), by: 60)) { context in
             VStack(alignment: .trailing, spacing: 10) {
-                if showsWeather {
+                if enableWeatherFeature && showQWeatherInGlance && weatherManager.isConfigured {
+                    QWeatherGlanceRow()
+                } else if showsLockScreenWeather {
                     WeatherGlanceRow()
                 }
                 if let event = nextEvent(at: context.date) {
@@ -169,6 +174,40 @@ struct HomeGlanceColumn: View {
         calendarManager.lockScreenEvents
             .filter { $0.type.isEvent && !$0.isAllDay && $0.end > date }
             .min { $0.start < $1.start }
+    }
+}
+
+private struct QWeatherGlanceRow: View {
+    @ObservedObject private var manager = WeatherForecastManager.shared
+    @ObservedObject private var coordinator = DynamicIslandViewCoordinator.shared
+    @Default(.weatherTemperatureUnit) private var tempUnit
+
+    var body: some View {
+        Group {
+            if let bundle = manager.bundle {
+                Button {
+                    coordinator.currentView = .weather
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: QWeatherVisualMapper.sfSymbol(for: bundle.now.conditionCode))
+                            .symbolRenderingMode(.multicolor)
+                        Text(verbatim: tempUnit.format(celsius: bundle.now.temp))
+                            .monospacedDigit()
+                        Text(bundle.now.conditionText)
+                            .lineLimit(1)
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Color.primary.opacity(0.65))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("\(bundle.location.name) · 点击查看和风天气预报")
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .onAppear {
+            manager.refreshIfNeeded()
+        }
     }
 }
 

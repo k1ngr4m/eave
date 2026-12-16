@@ -74,6 +74,7 @@ public enum NotchViews: String {
     case home
     case media
     case calendar
+    case weather
     case shelf
     case timer
     case stats
