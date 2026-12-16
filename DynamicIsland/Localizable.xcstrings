@@ -286,6 +286,16 @@
         }
       }
     },
+    "Pick an .lrc file with timings, or a plain text lyrics file." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择带时间轴的 .lrc 文件，或纯文本歌词文件。"
+          }
+        }
+      }
+    },
     "Unable to download the animation. Check the link and try again." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -45748,6 +45758,26 @@
         }
       }
     },
+    "Import lyrics file…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导入歌词文件…"
+          }
+        }
+      }
+    },
+    "Import lyrics from a local file" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从本地文件导入歌词"
+          }
+        }
+      }
+    },
     "in %@" : {
       "comment" : "\"In x hours\" as showed on the lock screen calendar widget.",
       "extractionState" : "manual",
@@ -50529,6 +50559,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在尋找 Eave 新版本"
+          }
+        }
+      }
+    },
+    "Lyrics could not be imported from that file." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法从该文件导入歌词。"
           }
         }
       }

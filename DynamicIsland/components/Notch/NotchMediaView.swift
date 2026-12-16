@@ -247,6 +247,7 @@ struct LyricsSidePanelView: View {
     @State private var loadingCandidates = false
     @State private var candidatesFailed = false
     @State private var candidatesPage = 0
+    @State private var importFailed = false
     @State private var suppressionToken = UUID()
     @State private var isSuppressing = false
     private var artistLineColor: Color {
@@ -386,6 +387,23 @@ struct LyricsSidePanelView: View {
                         }
                     }
                 }
+                if importFailed {
+                    Text("Lyrics could not be imported from that file.")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+                Divider()
+                Button {
+                    presentImportPanel()
+                } label: {
+                    Label("Import lyrics file…", systemImage: "square.and.arrow.down")
+                        .font(.callout)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Import lyrics from a local file")
+                .accessibilityLabel("Import lyrics from a local file")
             }
             .padding(14)
             .frame(width: 360)
@@ -394,12 +412,45 @@ struct LyricsSidePanelView: View {
                 candidatesKey = musicManager.lyricsSelectionKey
                 lyricsCandidates = []
                 candidatesPage = 0
+                importFailed = false
                 loadingCandidates = true
                 let result = await musicManager.lyricsCandidates()
                 guard !Task.isCancelled else { return }
                 lyricsCandidates = result.items
                 candidatesFailed = result.failed
                 loadingCandidates = false
+            }
+        }
+    }
+
+    /// Opens a lyrics file the user picked and applies it to the current
+    /// track, replacing whatever the providers had found. Raised above the
+    /// notch window, which floats over everything a normal sheet would land
+    /// behind.
+    private func presentImportPanel() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        // No content-type filter (empty array = unrestricted). `.lrc` has no
+        // registered type -- LaunchServices resolves it to a dynamic UTI that
+        // is not `.text`, and cannot query a dynamic type, so a filtered panel
+        // degenerates to greying out every file but application bundles. The
+        // importer validates the contents itself, so any picked file either
+        // parses or is refused with a message.
+        panel.allowedContentTypes = []
+        // The panel remembers the last directory process-wide, and the
+        // ignored-applications picker leaves that at /Applications.
+        panel.directoryURL = URL(fileURLWithPath: NSHomeDirectory())
+        panel.message = String(localized: "Pick an .lrc file with timings, or a plain text lyrics file.")
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 4)
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            Task { @MainActor in
+                if musicManager.importLyricsFile(at: url) {
+                    showingLyricsPicker = false
+                } else {
+                    importFailed = true
+                }
             }
         }
     }

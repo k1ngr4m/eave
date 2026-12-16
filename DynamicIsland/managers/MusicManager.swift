@@ -1895,7 +1895,7 @@ class MusicManager: ObservableObject {
 
     @MainActor
     func lyricsCandidates() async -> (items: [LyricsCandidate], failed: Bool) {
-        guard let lookup = currentLyricsLookupContext(), activeLyricsKey == lookup.key,
+        guard let lookup = currentLyricsLookupContext(), lookup.key.isValid, activeLyricsKey == lookup.key,
               Defaults[.enableLyrics], !isAdvertisement else { return ([], false) }
         let duration = songDuration
         async let primary = try? LyricsCandidate.lrclibResults(title: lookup.requestTitle, artist: lookup.requestArtist)
@@ -1916,6 +1916,35 @@ class MusicManager: ObservableObject {
         lyricsFetchID = nil
         storeLyricsInCache(candidate.resolution, for: key)
         applyLyricsToDisplay(candidate.resolution)
+    }
+
+    /// Applies lyrics read from a file the user picked, for the track whose
+    /// lyrics are currently showing. A hand-picked file is the final word on
+    /// what this song's words are: it goes into both caches like a chosen
+    /// candidate, so the track keeps it across launches and later lookups.
+    /// Returns false when there is nothing to apply -- no active track, an
+    /// unreadable file, or a file holding no lyrics.
+    @MainActor
+    @discardableResult
+    func importLyricsFile(at url: URL) -> Bool {
+        guard Defaults[.enableLyrics], !isAdvertisement, let key = activeLyricsKey else {
+            print("Lyrics import refused: no active track to key on (lyrics enabled: \(Defaults[.enableLyrics]), active key: \(activeLyricsKey.map { "\($0)" } ?? "nil"))")
+            return false
+        }
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+              let resolution = LyricsFileImporter.importedResolution(from: data) else {
+            print("Lyrics import refused: \(url.lastPathComponent) holds no readable lyrics")
+            return false
+        }
+
+        lyricsFetchTask?.cancel()
+        lyricsFetchTask = nil
+        lyricsFetchKey = nil
+        lyricsFetchID = nil
+        storeLyricsInCache(resolution, for: key)
+        storeLyricsOnDisk(resolution, for: key, prefersWordTiming: Defaults[.preferWordTimedLyrics])
+        applyLyricsToDisplay(resolution)
+        return true
     }
 
     func fetchLyrics() {
@@ -2039,7 +2068,10 @@ class MusicManager: ObservableObject {
         lyricsFetchTask = Task { [weak self] in
             guard let self else { return }
 
-            if readsStoredLyrics,
+            // Vague keys read the disk cache even on a forced refresh: there
+            // is nothing online to refresh them with, and skipping the read
+            // would drop a manual import out of the display.
+            if (readsStoredLyrics || !key.isValid),
                let stored = await LyricsDiskCache.shared.lyrics(for: key, prefersWordTiming: prefersWordTiming) {
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
@@ -2061,6 +2093,12 @@ class MusicManager: ObservableObject {
             let online: LyricsResolution
             if let local, local.availability == .timed {
                 online = local
+            } else if !key.isValid {
+                // Searching vague metadata returns a different song with a
+                // perfect match score, so the providers are never asked;
+                // lyrics for such tracks come from the disk cache above or a
+                // manual import only.
+                online = LyricsResolution()
             } else {
                 online = await LyricsProviderFallback.resolve(
                     primary: {
@@ -2151,7 +2189,16 @@ class MusicManager: ObservableObject {
             duration: songDuration
         )
 
-        return key.isValid ? (key, requestArtist, requestTitle, requestAlbum) : nil
+        // Vague metadata ("Track 7" by "Unknown Artist", or a bare title with
+        // no artist) cannot be searched for -- every online hit would be
+        // somebody else's rip -- but the key still identifies the track well
+        // enough to keep lyrics found once or imported by hand, which is the
+        // only way such tracks get lyrics at all. So the context exists for
+        // any track with something to name, and `key.isValid` gates the
+        // online searches, not this method. Only a track with no title and no
+        // artist has nothing to key on.
+        guard !key.title.isEmpty || !key.artist.isEmpty else { return nil }
+        return (key, requestArtist, requestTitle, requestAlbum)
     }
 
     private func normalizedLyricsRequestComponent(_ value: String) -> String {
