@@ -53,6 +53,8 @@
 		EA2657000008000000000001 /* DeepSeekUsageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA2657000008000000000002 /* DeepSeekUsageTests.swift */; };
 		EA2657000009000000000001 /* OpenRouterUsageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA2657000009000000000002 /* OpenRouterUsageTests.swift */; };
 		EA2657000010000000000001 /* QWeatherServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA2657000010000000000002 /* QWeatherServiceTests.swift */; };
+		EA2657000011000000000001 /* AntigravityUsageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA2657000011000000000002 /* AntigravityUsageTests.swift */; };
+		EA2657000012000000000001 /* LyricsFileImporterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA2657000012000000000002 /* LyricsFileImporterTests.swift */; };
 		A3C83CAF84544DCE386C3BB8 /* DynamicIslandUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54078F29304A9DBBEFBDF932 /* DynamicIslandUITests.swift */; };
 		A4B5C6D7E8F90123456789AB /* AppleMusicControllerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4B5C6D7E8F90123456789AC /* AppleMusicControllerTests.swift */; };
 		A70F1A012F90000100F1A001 /* FingerprintScan.json in Resources */ = {isa = PBXBuildFile; fileRef = A70F1A022F90000100F1A001 /* FingerprintScan.json */; };
@@ -141,6 +143,8 @@
 		EA2657000008000000000002 /* DeepSeekUsageTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DeepSeekUsageTests.swift; sourceTree = "<group>"; };
 		EA2657000009000000000002 /* OpenRouterUsageTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = OpenRouterUsageTests.swift; sourceTree = "<group>"; };
 		EA2657000010000000000002 /* QWeatherServiceTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = QWeatherServiceTests.swift; sourceTree = "<group>"; };
+		EA2657000011000000000002 /* AntigravityUsageTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AntigravityUsageTests.swift; sourceTree = "<group>"; };
+		EA2657000012000000000002 /* LyricsFileImporterTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LyricsFileImporterTests.swift; sourceTree = "<group>"; };
 		A4B5C6D7E8F90123456789AC /* AppleMusicControllerTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AppleMusicControllerTests.swift; sourceTree = "<group>"; };
 		A70F1A022F90000100F1A001 /* FingerprintScan.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = FingerprintScan.json; sourceTree = "<group>"; };
 		B1C2D3E4F5061728394A5B6D /* PartialDownloadTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PartialDownloadTests.swift; sourceTree = "<group>"; };
@@ -290,6 +294,8 @@
 				EA2657000008000000000002 /* DeepSeekUsageTests.swift */,
 				EA2657000009000000000002 /* OpenRouterUsageTests.swift */,
 				EA2657000010000000000002 /* QWeatherServiceTests.swift */,
+				EA2657000011000000000002 /* AntigravityUsageTests.swift */,
+				EA2657000012000000000002 /* LyricsFileImporterTests.swift */,
 			);
 			path = DynamicIslandTests;
 			sourceTree = "<group>";
@@ -683,6 +689,8 @@
 				EA2657000008000000000001 /* DeepSeekUsageTests.swift in Sources */,
 				EA2657000009000000000001 /* OpenRouterUsageTests.swift in Sources */,
 				EA2657000010000000000001 /* QWeatherServiceTests.swift in Sources */,
+				EA2657000011000000000001 /* AntigravityUsageTests.swift in Sources */,
+				EA2657000012000000000001 /* LyricsFileImporterTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

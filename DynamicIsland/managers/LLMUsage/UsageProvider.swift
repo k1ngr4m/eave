@@ -45,7 +45,7 @@ struct ModelUsage: Equatable, Identifiable {
     let totals: UsageTotals
     let pool: String? // "gemini" or "claude" for Antigravity
     let resetsAt: Date? // quota reset time for percentage-based providers
-    var id: String { model }
+    var id: String { pool.map { "\($0):\(model)" } ?? model }
 
     init(model: String, totals: UsageTotals, pool: String? = nil, resetsAt: Date? = nil) {
         self.model = model

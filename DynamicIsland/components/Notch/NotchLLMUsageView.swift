@@ -286,6 +286,9 @@ struct NotchLLMUsageView: View {
             if let limit = limitFromModel(weeklyModel) {
                 quotaGauge("Weekly", limit)
             }
+            if sessionModel == nil && weeklyModel == nil {
+                Text("quota unavailable").font(.caption2).foregroundStyle(.secondary.opacity(0.7))
+            }
             
             // Token counts and estimated cost read from the language server's
             // conversation history (all pools; Antigravity does not split them).

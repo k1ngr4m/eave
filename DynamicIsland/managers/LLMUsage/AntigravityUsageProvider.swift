@@ -4,10 +4,19 @@ import os
 struct AntigravityUsageProvider: UsageProvider {
     let id: ProviderID = .antigravity
     let session: URLSession
+    let lsSession: URLSession
     private static let log = os.Logger(subsystem: "com.eave.app", category: "AntigravityUsage")
+    private static let localhostDelegate = LocalhostTrustDelegate()
+    private static let defaultSession = URLSession(configuration: .ephemeral)
+    private static let defaultLocalhostSession = URLSession(
+        configuration: .ephemeral,
+        delegate: localhostDelegate,
+        delegateQueue: nil
+    )
 
-    init(session: URLSession = URLSession(configuration: .ephemeral)) {
-        self.session = session
+    init(session: URLSession? = nil, lsSession: URLSession? = nil) {
+        self.session = session ?? Self.defaultSession
+        self.lsSession = lsSession ?? session ?? Self.defaultLocalhostSession
     }
 
     // Helper to add timeout to async operations
@@ -111,7 +120,7 @@ struct AntigravityUsageProvider: UsageProvider {
         }
     }
 
-    private func extractToken(from raw: String) -> AntigravityKeychainToken? {
+    func extractToken(from raw: String) -> AntigravityKeychainToken? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
@@ -134,12 +143,23 @@ struct AntigravityUsageProvider: UsageProvider {
         // Navigate to token object
         let source = (obj["token"] as? [String: Any]) ?? obj
 
-        let access = (source["access_token"] as? String) ?? (source["accessToken"] as? String) ?? (source["token"] as? String)
-        let refresh = (source["refresh_token"] as? String) ?? (source["refreshToken"] as? String)
+        let access = ((source["access_token"] as? String) ?? (source["accessToken"] as? String) ?? (source["token"] as? String))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let refresh = ((source["refresh_token"] as? String) ?? (source["refreshToken"] as? String))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         let expiryStr = (source["expiry"] as? String) ?? (source["expires_at"] as? String) ?? (source["expiresAt"] as? String)
-        let expiry = expiryStr.flatMap { ISO8601DateFormatter().date(from: $0) }
+        let expiry = Self.date(expiryStr)
 
-        return AntigravityKeychainToken(accessToken: access, refreshToken: refresh, expiry: expiry)
+        guard let access, !access.isEmpty else {
+            Self.log.info("Antigravity keychain item had no usable access token")
+            return nil
+        }
+
+        return AntigravityKeychainToken(
+            accessToken: access,
+            refreshToken: refresh?.isEmpty == true ? nil : refresh,
+            expiry: expiry
+        )
     }
 
     // MARK: - Language Server
@@ -192,22 +212,32 @@ struct AntigravityUsageProvider: UsageProvider {
 
                 for endpoint in endpoints {
                     let ep = LSEndpoint(scheme: endpoint.scheme, port: endpoint.port, csrf: discovery.csrf)
-                    if let summary = try await callLS(scheme: endpoint.scheme, port: endpoint.port, csrf: discovery.csrf, method: "RetrieveUserQuotaSummary") {
+                    switch await callLSResult(scheme: endpoint.scheme, port: endpoint.port, csrf: discovery.csrf, method: "RetrieveUserQuotaSummary") {
+                    case .ok(let summary):
                         if let snapshot = parseQuotaSummary(summary, now: now) {
                             return (snapshot, ep)
                         }
+                    case .transportError:
+                        // Wrong scheme or unreachable port — skip remaining RPCs on this endpoint.
+                        continue
+                    case .httpError:
+                        break
                     }
 
-                    if let status = try await callLS(scheme: endpoint.scheme, port: endpoint.port, csrf: discovery.csrf, method: "GetUserStatus") {
+                    switch await callLSResult(scheme: endpoint.scheme, port: endpoint.port, csrf: discovery.csrf, method: "GetUserStatus") {
+                    case .ok(let status):
                         if let snapshot = parseUserStatus(status, now: now) {
                             return (snapshot, ep)
                         }
+                    case .transportError:
+                        continue
+                    case .httpError:
+                        break
                     }
 
-                    if let fallback = try await callLS(scheme: endpoint.scheme, port: endpoint.port, csrf: discovery.csrf, method: "GetCommandModelConfigs") {
-                        if let snapshot = parseCommandModelConfigs(fallback, now: now) {
-                            return (snapshot, ep)
-                        }
+                    if case .ok(let fallback) = await callLSResult(scheme: endpoint.scheme, port: endpoint.port, csrf: discovery.csrf, method: "GetCommandModelConfigs"),
+                       let snapshot = parseCommandModelConfigs(fallback, now: now) {
+                        return (snapshot, ep)
                     }
                 }
             }
@@ -216,10 +246,16 @@ struct AntigravityUsageProvider: UsageProvider {
         }
     }
 
-    private struct LSDiscovery {
+    struct LSDiscovery: Equatable {
         let ports: [Int]
         let csrf: String
         let extensionPort: Int?
+    }
+
+    static func matchesLanguageServerCommand(_ command: String) -> Bool {
+        let lower = command.lowercased()
+        return lower.contains("language_server")
+            && (lower.contains("antigravity") || lower.contains("antigravity-ide") || lower.contains("agy"))
     }
 
     private func discoverLanguageServers() async throws -> [LSDiscovery] {
@@ -269,28 +305,27 @@ struct AntigravityUsageProvider: UsageProvider {
                     let pid = Int32(parts[0])
                     let command = parts[1...].joined(separator: " ")
 
-                    let isAntigravity = command.contains("language_server")
-                        && (command.contains("antigravity") || command.contains("antigravity-ide") || command.contains("agy"))
-                    guard isAntigravity else { continue }
+                    guard Self.matchesLanguageServerCommand(command) else { continue }
                     candidates += 1
 
                     // The desktop client starts its language server with "--https_server_port 0"
                     // (a kernel-assigned port), so the command line alone may not name a port;
                     // ask lsof which ports that PID is actually listening on.
                     let listening = pid.map { Self.listeningPorts(pid: $0) } ?? []
-                    Self.log.debug("Antigravity LS: candidate pid \(pid ?? -1, privacy: .public) listening on \(listening, privacy: .public)")
                     if let discovery = parseLanguageServerCommand(String(command), fallbackPorts: listening) {
                         discoveries.append(discovery)
+                    } else {
+                        Self.log.info("Antigravity LS: candidate pid \(pid ?? -1, privacy: .public) skipped (listeningPorts=\(listening.count, privacy: .public))")
                     }
                 }
-                Self.log.debug("Antigravity LS: ps returned \(lines.count, privacy: .public) lines (status \(task.terminationStatus, privacy: .public)), \(candidates, privacy: .public) language_server candidate(s)")
+                Self.log.info("Antigravity LS: ps scanned \(lines.count, privacy: .public) lines (status \(task.terminationStatus, privacy: .public)), \(candidates, privacy: .public) candidate(s), \(discoveries.count, privacy: .public) usable")
 
                 continuation.resume(returning: discoveries)
             }
         }
     }
 
-    private func parseLanguageServerCommand(_ command: String, fallbackPorts: [Int] = []) -> LSDiscovery? {
+    func parseLanguageServerCommand(_ command: String, fallbackPorts: [Int] = []) -> LSDiscovery? {
         var ports: [Int] = []
         var csrf: String?
         var extensionPort: Int?
@@ -303,28 +338,40 @@ struct AntigravityUsageProvider: UsageProvider {
             let arg = args[i]
             if arg.hasPrefix("--") {
                 if let eq = arg.firstIndex(of: "=") {
-                    flags[String(arg[arg.index(arg.startIndex, offsetBy: 2)..<eq])] = String(arg[arg.index(after: eq)...])
+                    let key = String(arg[arg.index(arg.startIndex, offsetBy: 2)..<eq])
+                    let val = Self.stripQuotes(String(arg[arg.index(after: eq)...]))
+                    flags[key] = val
                 } else if i + 1 < args.count, !args[i + 1].hasPrefix("--") {
-                    flags[String(arg.dropFirst(2))] = args[i + 1]
+                    flags[String(arg.dropFirst(2))] = Self.stripQuotes(args[i + 1])
                     i += 1
                 }
             }
             i += 1
         }
 
-        if let p = flags["extension_server_port"].flatMap(Int.init), p > 0 {
-            extensionPort = p
-            ports.append(p)
+        for key in ["extension_server_port", "extension-server-port"] {
+            if let p = flags[key].flatMap(Int.init), p > 0 {
+                extensionPort = p
+                if !ports.contains(p) { ports.append(p) }
+            }
         }
-        for key in ["port", "https_server_port", "server_port"] {
+        for key in ["port", "https_server_port", "https-server-port", "http_server_port", "http-server-port", "server_port", "server-port", "lsp_port", "lsp-port"] {
             if let p = flags[key].flatMap(Int.init), p > 0, !ports.contains(p) { ports.append(p) }
         }
-        for p in fallbackPorts where !ports.contains(p) { ports.append(p) }
-        csrf = flags["csrf_token"]
+        for p in fallbackPorts where p > 0 && !ports.contains(p) { ports.append(p) }
+        csrf = flags["csrf_token"] ?? flags["csrf-token"]
 
         guard !ports.isEmpty, let csrf, !csrf.isEmpty else { return nil }
 
         return LSDiscovery(ports: ports, csrf: csrf, extensionPort: extensionPort)
+    }
+
+    private static func stripQuotes(_ s: String) -> String {
+        guard s.count >= 2 else { return s }
+        if (s.hasPrefix("\"") && s.hasSuffix("\"")) || (s.hasPrefix("'") && s.hasSuffix("'")) {
+            return String(s.dropFirst().dropLast())
+        }
+        return s
     }
 
     /// TCP ports `pid` is listening on, via `lsof -Fn` (one "n<addr>:<port>" line per socket).
@@ -353,11 +400,24 @@ struct AntigravityUsageProvider: UsageProvider {
         return ports
     }
 
+    private enum LSCallResult {
+        case ok(Data)
+        case httpError(Int)
+        case transportError(String)
+    }
+
     private func callLS(scheme: String, port: Int, csrf: String, method: String, params: [String: Any] = [:]) async throws -> Data? {
+        if case .ok(let data) = await callLSResult(scheme: scheme, port: port, csrf: csrf, method: method, params: params) {
+            return data
+        }
+        return nil
+    }
+
+    private func callLSResult(scheme: String, port: Int, csrf: String, method: String, params: [String: Any] = [:]) async -> LSCallResult {
         let baseURL = "\(scheme)://127.0.0.1:\(port)/exa.language_server_pb.LanguageServerService"
         let metadata = ["ideName": "antigravity", "extensionName": "antigravity", "ideVersion": "unknown", "locale": "en"]
 
-        guard let url = URL(string: "\(baseURL)/\(method)") else { return nil }
+        guard let url = URL(string: "\(baseURL)/\(method)") else { return .transportError("invalid URL") }
 
         var payload: [String: Any] = ["metadata": metadata]
         for (k, v) in params { payload[k] = v }
@@ -368,24 +428,23 @@ struct AntigravityUsageProvider: UsageProvider {
         request.setValue("1", forHTTPHeaderField: "Connect-Protocol-Version")
         request.setValue(csrf, forHTTPHeaderField: "x-codeium-csrf-token")
         request.httpBody = body
-        request.timeoutInterval = 3
+        request.timeoutInterval = 2
 
-        // Use session that allows insecure localhost (self-signed cert)
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await lsSession.data(for: request)
         } catch {
-            Self.log.debug("Antigravity LS: \(scheme, privacy: .public):\(port, privacy: .public)/\(method, privacy: .public) transport error: \(error.localizedDescription, privacy: .public)")
-            return nil
+            Self.log.info("Antigravity LS: \(scheme, privacy: .public):\(port, privacy: .public)/\(method, privacy: .public) transport error: \(error.localizedDescription, privacy: .public)")
+            return .transportError(error.localizedDescription)
         }
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             let code = (response as? HTTPURLResponse)?.statusCode ?? -1
-            Self.log.debug("Antigravity LS: \(scheme, privacy: .public):\(port, privacy: .public)/\(method, privacy: .public) HTTP \(code, privacy: .public)")
-            return nil
+            Self.log.info("Antigravity LS: \(scheme, privacy: .public):\(port, privacy: .public)/\(method, privacy: .public) HTTP \(code, privacy: .public)")
+            return .httpError(code)
         }
 
-        return data
+        return .ok(data)
     }
 
     // MARK: - Token usage from conversation history
@@ -505,49 +564,76 @@ struct AntigravityUsageProvider: UsageProvider {
         return windows
     }
 
-    private func parseQuotaSummary(_ data: Data, now: Date) -> UsageSnapshot? {
+    func parseQuotaSummary(_ data: Data, now: Date) -> UsageSnapshot? {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         let groups = (obj["response"] as? [String: Any])?["groups"] as? [[String: Any]] ?? obj["groups"] as? [[String: Any]]
         guard let groups else { return nil }
 
         var pooled: [String: (fraction: Double, resetTime: Date?)] = [:]
 
-        let bucketMap: [String: (pool: String, window: String, label: String, periodMs: Int)] = [
-            "gemini-5h": ("gemini", "session", "Session", 5 * 60 * 60 * 1000),
-            "gemini-weekly": ("gemini", "weekly", "Weekly", 7 * 24 * 60 * 60 * 1000),
-            "3p-5h": ("claude", "session", "Session", 5 * 60 * 60 * 1000),
-            "3p-weekly": ("claude", "weekly", "Weekly", 7 * 24 * 60 * 60 * 1000)
+        let bucketMap: [String: (pool: String, label: String)] = [
+            "gemini-5h": ("gemini", "Session"),
+            "gemini-weekly": ("gemini", "Weekly"),
+            "1p-5h": ("gemini", "Session"),
+            "1p-weekly": ("gemini", "Weekly"),
+            "3p-5h": ("claude", "Session"),
+            "3p-weekly": ("claude", "Weekly")
         ]
 
         var models: [ModelUsage] = []
+        var diagEntries: [String] = []
 
         for group in groups {
-            guard let buckets = group["buckets"] as? [[String: Any]] else { continue }
+            let groupHint = Self.groupHint(group)
+            guard let buckets = group["buckets"] as? [[String: Any]] else {
+                diagEntries.append("group(\(groupHint)):no-buckets")
+                continue
+            }
             for bucket in buckets {
-                guard let id = bucket["bucketId"] as? String,
-                      let spec = bucketMap[id],
-                      let fraction = bucket["remainingFraction"] as? Double,
-                      fraction.isFinite else { continue }
+                let id = (bucket["bucketId"] as? String) ?? (bucket["id"] as? String) ?? ""
+                let spec = bucketMap[id] ?? Self.inferBucketSpec(bucketId: id, bucket: bucket, groupHint: groupHint)
+                let fraction = Self.doubleValue(bucket["remainingFraction"])
+                let diagPool = spec?.pool ?? "unmatched"
+                let diagLabel = spec?.label ?? "?"
+                diagEntries.append("\(id)->\(diagPool)/\(diagLabel)=\(fraction.map { String(format: "%.2f", $0) } ?? "nil")")
 
-                let resetTime = (bucket["resetTime"] as? String).flatMap { ISO8601DateFormatter().date(from: $0) }
-                pooled[id] = (fraction, resetTime)
+                guard let spec, let fraction, fraction.isFinite else { continue }
 
-                let usedPct = (1 - max(0, min(1, fraction))) * 100
-                models.append(ModelUsage(model: spec.label, totals: UsageTotals(
-                    inputTokens: Int(usedPct),
-                    outputTokens: 0,
-                    costUSD: fraction,
-                    isPercentage: true
-                ), pool: spec.pool, resetsAt: resetTime))
+                let resetTime = Self.date(bucket["resetTime"])
+                let poolKey = "\(spec.pool)-\(spec.label.lowercased())"
+                if let existing = pooled[poolKey] {
+                    if fraction < existing.fraction {
+                        pooled[poolKey] = (fraction, resetTime)
+                    }
+                } else {
+                    pooled[poolKey] = (fraction, resetTime)
+                }
             }
         }
+
+        let topKeys = obj.keys.sorted().joined(separator: ",")
+        Self.log.info("Antigravity quotaSummary: keys=[\(topKeys, privacy: .public)] \(groups.count, privacy: .public) group(s), buckets: [\(diagEntries.joined(separator: ", "), privacy: .public)]")
+
+        for (pool, label) in [("gemini", "Session"), ("gemini", "Weekly"), ("claude", "Session"), ("claude", "Weekly")] {
+            let key = "\(pool)-\(label.lowercased())"
+            guard let entry = pooled[key] else { continue }
+            let usedPct = (1 - max(0, min(1, entry.fraction))) * 100
+            models.append(ModelUsage(model: label, totals: UsageTotals(
+                inputTokens: Int(usedPct),
+                outputTokens: 0,
+                costUSD: entry.fraction,
+                isPercentage: true
+            ), pool: pool, resetsAt: entry.resetTime))
+        }
+
+        guard !models.isEmpty else { return nil }
 
         var snapshot = UsageSnapshot()
         snapshot.lastUpdated = now
         snapshot.models = models
 
         // Populate limits for gemini pool (primary); claude pool limits would overwrite so skip
-        if let entry = pooled["gemini-5h"] {
+        if let entry = pooled["gemini-session"] {
             let usedPct = (1 - max(0, min(1, entry.fraction))) * 100
             snapshot.sessionLimit = UsageLimit(used: usedPct, limit: 100, resetsAt: entry.resetTime)
         }
@@ -559,7 +645,71 @@ struct AntigravityUsageProvider: UsageProvider {
         return snapshot
     }
 
-    private func parseUserStatus(_ data: Data, now: Date) -> UsageSnapshot? {
+    private static func doubleValue(_ v: Any?) -> Double? {
+        if let num = v as? NSNumber {
+            if CFGetTypeID(num) == CFBooleanGetTypeID() { return nil }
+            return num.doubleValue
+        }
+        if let s = v as? String { return Double(s) }
+        return nil
+    }
+
+    private static func groupHint(_ group: [String: Any]) -> String {
+        var parts: [String] = []
+        for key in ["groupId", "id", "displayName", "label", "title", "name"] {
+            if let s = group[key] as? String, !s.isEmpty { parts.append(s) }
+        }
+        if let models = group["models"] as? [String] {
+            parts.append(contentsOf: models)
+        } else if let models = group["modelLabels"] as? [String] {
+            parts.append(contentsOf: models)
+        } else if let models = group["modelIds"] as? [String] {
+            parts.append(contentsOf: models)
+        }
+        return parts.joined(separator: " ")
+    }
+
+    private static func inferBucketSpec(bucketId: String, bucket: [String: Any], groupHint: String) -> (pool: String, label: String)? {
+        let lowerId = bucketId.lowercased()
+        let lowerGroup = groupHint.lowercased()
+        let bucketText = [
+            lowerId,
+            (bucket["label"] as? String)?.lowercased() ?? "",
+            (bucket["displayName"] as? String)?.lowercased() ?? "",
+            (bucket["window"] as? String)?.lowercased() ?? "",
+            (bucket["period"] as? String)?.lowercased() ?? ""
+        ].joined(separator: " ")
+
+        let pool: String?
+        if lowerId.contains("3p") || lowerId.contains("claude") || lowerId.contains("gpt") || lowerId.contains("anthropic") {
+            pool = "claude"
+        } else if lowerId.contains("gemini") || lowerId.contains("1p") || lowerId.contains("google") {
+            pool = "gemini"
+        } else if lowerGroup.contains("claude") || lowerGroup.contains("gpt") || lowerGroup.contains("3p") {
+            pool = "claude"
+        } else if lowerGroup.contains("gemini") || lowerGroup.contains("1p") || lowerGroup.contains("neon") || lowerGroup.contains("carbon") || lowerGroup.contains("hydrogen") {
+            pool = "gemini"
+        } else {
+            pool = nil
+        }
+
+        let label: String?
+        if bucketText.contains("week") || bucketText.contains("7d") || bucketText.contains("168h") {
+            label = "Weekly"
+        } else if bucketText.contains("5h") || bucketText.contains("five") || bucketText.contains("session") || bucketText.contains("hour") {
+            label = "Session"
+        } else if let durStr = (bucket["windowDuration"] as? String) ?? (bucket["periodDuration"] as? String),
+                  durStr.hasSuffix("s"), let secs = Double(durStr.dropLast()) {
+            label = secs >= 86400 ? "Weekly" : "Session"
+        } else {
+            label = nil
+        }
+
+        guard let pool, let label else { return nil }
+        return (pool, label)
+    }
+
+    func parseUserStatus(_ data: Data, now: Date) -> UsageSnapshot? {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let userStatus = obj["userStatus"] as? [String: Any] else { return nil }
 
@@ -574,10 +724,11 @@ struct AntigravityUsageProvider: UsageProvider {
             }
         }
 
+        guard !configs.isEmpty else { return nil }
         return buildSnapshot(from: configs, now: now)
     }
 
-    private func parseCommandModelConfigs(_ data: Data, now: Date) -> UsageSnapshot? {
+    func parseCommandModelConfigs(_ data: Data, now: Date) -> UsageSnapshot? {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let clientConfigs = obj["clientModelConfigs"] as? [[String: Any]] else { return nil }
 
@@ -588,6 +739,7 @@ struct AntigravityUsageProvider: UsageProvider {
             }
         }
 
+        guard !configs.isEmpty else { return nil }
         return buildSnapshot(from: configs, now: now)
     }
 
@@ -598,40 +750,92 @@ struct AntigravityUsageProvider: UsageProvider {
         let modelID = (obj["modelOrAlias"] as? [String: Any])?["model"] as? String
         let quota = obj["quotaInfo"] as? [String: Any]
         let remainingFraction = quota?["remainingFraction"] as? Double ?? 0
-        let resetTime = (quota?["resetTime"] as? String).flatMap { ISO8601DateFormatter().date(from: $0) }
+        let resetTime = Self.date(quota?["resetTime"])
 
         return AntigravityModelConfig(label: label, modelID: modelID, remainingFraction: remainingFraction, resetTime: resetTime)
     }
 
     // MARK: - Cloud Code API
 
-    private func fetchFromCloudCode(token: AntigravityKeychainToken, now: Date) async throws -> UsageSnapshot {
+    private enum CloudCodeCallResult {
+        case ok(Data)
+        case authError(Int)
+        case httpError(Int)
+        case transportError(String)
+    }
+
+    func fetchFromCloudCode(token: AntigravityKeychainToken, now: Date) async throws -> UsageSnapshot {
         return try await withThrowingTaskGroup(of: UsageSnapshot.self) { group in
             group.addTask {
-                var snapshot = UsageSnapshot()
-                snapshot.lastUpdated = now
-
                 let baseURLs = [
                     "https://daily-cloudcode-pa.googleapis.com",
                     "https://cloudcode-pa.googleapis.com"
                 ]
 
+                var sawAuthError = false
+                var merged: UsageSnapshot?
+
+                func hasBothPools(_ snap: UsageSnapshot) -> Bool {
+                    let pools = Set(snap.models.compactMap(\.pool))
+                    return pools.contains("gemini") && pools.contains("claude")
+                }
+
+                func merge(_ base: UsageSnapshot?, with incoming: UsageSnapshot) -> UsageSnapshot {
+                    guard var result = base else { return incoming }
+                    let existingKeys = Set(result.models.map { "\($0.pool ?? ""):\($0.model)" })
+                    for model in incoming.models {
+                        let key = "\(model.pool ?? ""):\(model.model)"
+                        if !existingKeys.contains(key) {
+                            result.models.append(model)
+                        }
+                    }
+                    if result.sessionLimit == nil { result.sessionLimit = incoming.sessionLimit }
+                    if result.weekLimit == nil { result.weekLimit = incoming.weekLimit }
+                    return result
+                }
+
                 // Try quota summary first (authoritative)
                 for baseURL in baseURLs {
-                    if let data = try await self.cloudCodeCall(path: "/v1internal:retrieveUserQuotaSummary", baseURL: baseURL, token: token) {
+                    switch await self.cloudCodeCall(path: "/v1internal:retrieveUserQuotaSummary", baseURL: baseURL, token: token) {
+                    case .ok(let data):
                         if let parsed = self.parseQuotaSummary(data, now: now) {
-                            return parsed
+                            Self.log.info("Antigravity CloudCode: quota from \(baseURL, privacy: .public)/retrieveUserQuotaSummary (\(parsed.models.count, privacy: .public) model entries)")
+                            merged = merge(merged, with: parsed)
+                            if let merged, hasBothPools(merged) { return merged }
+                        } else {
+                            Self.log.info("Antigravity CloudCode: \(baseURL, privacy: .public)/retrieveUserQuotaSummary returned unparseable or empty quota (\(data.count, privacy: .public) bytes)")
                         }
+                    case .authError:
+                        sawAuthError = true
+                    case .httpError, .transportError:
+                        break
                     }
                 }
 
-                // Fall back to fetchAvailableModels
+                // Fall back to fetchAvailableModels (also fills any pool missing from quotaSummary)
                 for baseURL in baseURLs {
-                    if let data = try await self.cloudCodeCall(path: "/v1internal:fetchAvailableModels", baseURL: baseURL, token: token) {
+                    switch await self.cloudCodeCall(path: "/v1internal:fetchAvailableModels", baseURL: baseURL, token: token) {
+                    case .ok(let data):
                         if let snapshot = self.parseCloudCodeModels(data, now: now) {
-                            return snapshot
+                            Self.log.info("Antigravity CloudCode: models from \(baseURL, privacy: .public)/fetchAvailableModels (\(snapshot.models.count, privacy: .public) model entries)")
+                            merged = merge(merged, with: snapshot)
+                            if let merged, hasBothPools(merged) { return merged }
+                        } else {
+                            Self.log.info("Antigravity CloudCode: \(baseURL, privacy: .public)/fetchAvailableModels returned unparseable or empty models (\(data.count, privacy: .public) bytes)")
                         }
+                    case .authError:
+                        sawAuthError = true
+                    case .httpError, .transportError:
+                        break
                     }
+                }
+
+                if let merged {
+                    return merged
+                }
+
+                if sawAuthError {
+                    throw UsageError.notConfigured("Antigravity auth expired")
                 }
 
                 throw UsageError.notConfigured("Unable to fetch Antigravity usage")
@@ -648,9 +852,9 @@ struct AntigravityUsageProvider: UsageProvider {
         }
     }
 
-    private func cloudCodeCall(path: String, baseURL: String, token: AntigravityKeychainToken) async throws -> Data? {
-        guard let accessToken = token.accessToken,
-              let url = URL(string: baseURL + path) else { return nil }
+    private func cloudCodeCall(path: String, baseURL: String, token: AntigravityKeychainToken) async -> CloudCodeCallResult {
+        guard let accessToken = token.accessToken, !accessToken.isEmpty,
+              let url = URL(string: baseURL + path) else { return .transportError("missing token or URL") }
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -660,21 +864,30 @@ struct AntigravityUsageProvider: UsageProvider {
         request.httpBody = "{}".data(using: .utf8)
         request.timeoutInterval = 8
 
+        let data: Data
+        let response: URLResponse
         do {
-            let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse else { return nil }
-            if http.statusCode == 401 || http.statusCode == 403 {
-                throw UsageError.notConfigured("Antigravity auth expired")
-            }
-            if (200..<300).contains(http.statusCode) {
-                return data
-            }
+            (data, response) = try await session.data(for: request)
         } catch {
+            Self.log.info("Antigravity CloudCode: \(baseURL, privacy: .public)\(path, privacy: .public) transport error: \(error.localizedDescription, privacy: .public)")
+            return .transportError(error.localizedDescription)
         }
-        return nil
+
+        guard let http = response as? HTTPURLResponse else {
+            return .transportError("non-HTTP response")
+        }
+        if http.statusCode == 401 || http.statusCode == 403 {
+            Self.log.info("Antigravity CloudCode: \(baseURL, privacy: .public)\(path, privacy: .public) auth error HTTP \(http.statusCode, privacy: .public)")
+            return .authError(http.statusCode)
+        }
+        if (200..<300).contains(http.statusCode) {
+            return .ok(data)
+        }
+        Self.log.info("Antigravity CloudCode: \(baseURL, privacy: .public)\(path, privacy: .public) HTTP \(http.statusCode, privacy: .public)")
+        return .httpError(http.statusCode)
     }
 
-    private func parseCloudCodeModels(_ data: Data, now: Date) -> UsageSnapshot? {
+    func parseCloudCodeModels(_ data: Data, now: Date) -> UsageSnapshot? {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let models = obj["models"] as? [String: Any] else { return nil }
 
@@ -688,11 +901,12 @@ struct AntigravityUsageProvider: UsageProvider {
             let modelID = (model["model"] as? String) ?? key
             let quota = model["quotaInfo"] as? [String: Any]
             let remainingFraction = quota?["remainingFraction"] as? Double ?? 0
-            let resetTime = (quota?["resetTime"] as? String).flatMap { ISO8601DateFormatter().date(from: $0) }
+            let resetTime = Self.date(quota?["resetTime"])
 
             configs.append(AntigravityModelConfig(label: label, modelID: modelID, remainingFraction: remainingFraction, resetTime: resetTime))
         }
 
+        guard !configs.isEmpty else { return nil }
         return buildSnapshot(from: configs, now: now)
     }
 
@@ -700,9 +914,11 @@ struct AntigravityUsageProvider: UsageProvider {
         var snapshot = UsageSnapshot()
         snapshot.lastUpdated = now
 
-        // Pool into Gemini (Session) and non-Gemini (Claude)
+        // Pool into Gemini and non-Gemini (Claude)
+        var hasGemini = false
         var geminiFraction: Double = 1
         var geminiReset: Date?
+        var hasClaude = false
         var claudeFraction: Double = 1
         var claudeReset: Date?
 
@@ -714,19 +930,26 @@ struct AntigravityUsageProvider: UsageProvider {
                 .trimmingCharacters(in: .whitespaces)
                 .lowercased()
 
-            let pool = normalized.contains("gemini") ? "gemini" : "claude"
+            let isGemini = normalized.contains("gemini")
+                || normalized.contains("neon")
+                || normalized.contains("carbon")
+                || normalized.contains("hydrogen")
+                || normalized.contains("orchestrator")
+            let pool = isGemini ? "gemini" : "claude"
             let fraction = max(0, min(1, config.remainingFraction))
 
             if pool == "gemini" {
-                if fraction < geminiFraction {
+                if !hasGemini || fraction < geminiFraction {
                     geminiFraction = fraction
                     geminiReset = config.resetTime
                 }
+                hasGemini = true
             } else {
-                if fraction < claudeFraction {
+                if !hasClaude || fraction < claudeFraction {
                     claudeFraction = fraction
                     claudeReset = config.resetTime
                 }
+                hasClaude = true
             }
 
             // Create model usage entry with pool info
@@ -739,20 +962,50 @@ struct AntigravityUsageProvider: UsageProvider {
             ), pool: pool, resetsAt: config.resetTime))
         }
 
-        snapshot.models = models
-
-        if geminiFraction < 1 {
-            let used = (1 - geminiFraction) * 100
-            snapshot.sessionLimit = UsageLimit(used: used, limit: 100, resetsAt: geminiReset)
+        // Emit pooled "Session" summary entries so NotchLLMUsageView renders gauges
+        // even when RetrieveUserQuotaSummary is unavailable and we fell back to model configs.
+        if hasGemini {
+            let usedPct = (1 - geminiFraction) * 100
+            models.insert(ModelUsage(model: "Session", totals: UsageTotals(
+                inputTokens: Int(usedPct),
+                outputTokens: 0,
+                costUSD: geminiFraction,
+                isPercentage: true
+            ), pool: "gemini", resetsAt: geminiReset), at: 0)
+            snapshot.sessionLimit = UsageLimit(used: usedPct, limit: 100, resetsAt: geminiReset)
         }
-        if claudeFraction < 1 {
-            let used = (1 - claudeFraction) * 100
+        if hasClaude {
+            let usedPct = (1 - claudeFraction) * 100
+            models.insert(ModelUsage(model: "Session", totals: UsageTotals(
+                inputTokens: Int(usedPct),
+                outputTokens: 0,
+                costUSD: claudeFraction,
+                isPercentage: true
+            ), pool: "claude", resetsAt: claudeReset), at: 0)
             if snapshot.sessionLimit == nil {
-                snapshot.sessionLimit = UsageLimit(used: used, limit: 100, resetsAt: claudeReset)
+                snapshot.sessionLimit = UsageLimit(used: usedPct, limit: 100, resetsAt: claudeReset)
             }
         }
 
+        snapshot.models = models
         return snapshot
+    }
+}
+
+private final class LocalhostTrustDelegate: NSObject, URLSessionDelegate {
+    func urlSession(
+        _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        let host = challenge.protectionSpace.host
+        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+           (host == "127.0.0.1" || host == "localhost"),
+           let trust = challenge.protectionSpace.serverTrust {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+            return
+        }
+        completionHandler(.performDefaultHandling, nil)
     }
 }
 
