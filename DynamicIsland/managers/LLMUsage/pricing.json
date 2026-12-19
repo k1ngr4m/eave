@@ -377,7 +377,7 @@
         "prompt": "0.000004",
         "completion": "0.00002",
         "cache_read": "0.0000002",
-        "cache_write": "0.000000375"
+        "cache_write": ""
       }
     },
     {
@@ -387,7 +387,7 @@
         "prompt": "0.000004",
         "completion": "0.00002",
         "cache_read": "0.0000002",
-        "cache_write": "0.000000375"
+        "cache_write": ""
       }
     },
     {
@@ -397,7 +397,7 @@
         "prompt": "0.0000015",
         "completion": "0.0000075",
         "cache_read": "0.000000075",
-        "cache_write": "0.0000000833333333333333"
+        "cache_write": ""
       }
     },
     {
@@ -407,7 +407,17 @@
         "prompt": "0.000003",
         "completion": "0.000015",
         "cache_read": "0.00000015",
-        "cache_write": "0.0000000833333333333333"
+        "cache_write": ""
+      }
+    },
+    {
+      "id": "google/gemini-helium",
+      "name": "Google: Gemini Helium",
+      "pricing": {
+        "prompt": "0.0000015",
+        "completion": "0.0000075",
+        "cache_read": "0.000000075",
+        "cache_write": ""
       }
     },
     {
@@ -984,9 +994,9 @@
       "id": "openai/gpt-oss-120b",
       "name": "OpenAI: gpt-oss-120b",
       "pricing": {
-        "prompt": "0.00000009",
-        "completion": "0.00000036",
-        "cache_read": "",
+        "prompt": "0.000000037",
+        "completion": "0.00000017",
+        "cache_read": "0.0000000185",
         "cache_write": ""
       }
     },
@@ -1011,5 +1021,5 @@
       }
     }
   ],
-  "last_updated": "2026-12-18T04:28:40Z"
+  "last_updated": "2026-12-19T04:22:46Z"
 }
